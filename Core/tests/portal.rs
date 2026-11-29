@@ -30,7 +30,13 @@ impl Fixture {
     fn campus_form(&self) -> bool {
         matches!(
             self.mode,
-            "direct" | "campus_http" | "campus_js" | "foreign_redirect" | "windows_fallback"
+            "direct"
+                | "campus_http"
+                | "campus_js"
+                | "foreign_redirect"
+                | "windows_fallback"
+                | "stale_http"
+                | "stale_js"
         )
     }
 }
@@ -57,6 +63,12 @@ async fn probe(State(state): State<Fixture>) -> Response {
         "campus_js" => {
             "<script>window.location.replace('/login?from-url');</script>".into_response()
         }
+        "stale_http" => Redirect::temporary("/fgtauth?stale").into_response(),
+        "stale_js" => format!(
+            r#"<html><head><script>window.location="http://127.0.0.1:{}/fgtauth?stale";</script></head></html>"#,
+            state.port,
+        )
+        .into_response(),
         "foreign_redirect" => {
             Redirect::temporary(&format!("http://localhost:{}/fgtauth?from-url", state.port))
                 .into_response()
@@ -78,7 +90,10 @@ async fn windows_probe(State(state): State<Fixture>) -> Response {
 
 async fn campus_portal(State(state): State<Fixture>, OriginalUri(uri): OriginalUri) -> Response {
     let query = uri.query().unwrap();
-    if matches!(state.mode, "direct" | "foreign_redirect") {
+    if matches!(
+        state.mode,
+        "direct" | "foreign_redirect" | "stale_http" | "stale_js"
+    ) {
         assert_eq!(query.len(), 16);
         assert!(query.bytes().all(|byte| byte.is_ascii_hexdigit()));
     } else {
@@ -99,6 +114,9 @@ async fn campus_portal(State(state): State<Fixture>, OriginalUri(uri): OriginalU
 }
 
 async fn portal(State(state): State<Fixture>) -> Response {
+    if matches!(state.mode, "stale_http" | "stale_js") {
+        return StatusCode::GONE.into_response();
+    }
     let visit = state.visits.fetch_add(1, Ordering::SeqCst) + 1;
     let title = if state.mode == "wrong_title" {
         "Other"
@@ -270,6 +288,24 @@ async fn reconnects_without_a_saved_portal_when_the_primary_probe_has_no_redirec
 }
 
 #[tokio::test]
+async fn reconnects_without_a_saved_portal_after_a_discovered_challenge_expires() {
+    for mode in ["stale_http", "stale_js"] {
+        let (engine, state, server) = fixture(mode).await;
+        assert_eq!(
+            engine
+                .reconnect(|| Some(("s+中文&= 123".into(), "secret&=+\"'\\ 密碼".into())))
+                .await,
+            Status::Online,
+            "{mode}"
+        );
+        assert!(state.submitted.load(Ordering::SeqCst));
+        assert_eq!(state.visits.load(Ordering::SeqCst), 1);
+        assert_eq!(state.keepalive_visits.load(Ordering::SeqCst), 1);
+        server.abort();
+    }
+}
+
+#[tokio::test]
 async fn windows_fallback_does_not_treat_an_unrelated_200_as_online() {
     let (engine, state, server) = fixture("windows_unrelated").await;
     let fallback = format!("http://127.0.0.1:{}/connecttest.txt", state.port);
@@ -309,7 +345,7 @@ async fn only_submits_to_configured_portal_origin() {
         Status::Online
     );
     assert!(state.submitted.load(Ordering::SeqCst));
-    assert_eq!(state.visits.load(Ordering::SeqCst), 2);
+    assert_eq!(state.visits.load(Ordering::SeqCst), 1);
     server.abort();
 }
 

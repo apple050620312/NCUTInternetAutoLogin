@@ -99,6 +99,7 @@ struct Page {
     url: Url,
     code: u16,
     body: String,
+    location: Option<Url>,
 }
 
 struct LoginForm {
@@ -127,7 +128,16 @@ impl Engine {
         let portal = parse_portal_address(portal)?;
         let cookies = Arc::new(reqwest::cookie::Jar::default());
         let client = client_builder(cookies.clone())
-            .redirect(reqwest::redirect::Policy::limited(5))
+            .redirect(reqwest::redirect::Policy::custom(|attempt| {
+                if attempt.previous().len() >= 5 {
+                    attempt.error("Too many redirects")
+                } else if is_challenge(attempt.url()) {
+                    // Preserve the gateway address if the challenge itself fails.
+                    attempt.stop()
+                } else {
+                    attempt.follow()
+                }
+            }))
             .build()?;
         let portal_client = client_builder(cookies)
             .redirect(reqwest::redirect::Policy::custom(|attempt| {
@@ -162,6 +172,20 @@ impl Engine {
     async fn page(mut response: Response) -> Result<Page> {
         let url = response.url().clone();
         let code = response.status().as_u16();
+        if response.status().is_redirection() {
+            let location = response
+                .headers()
+                .get(reqwest::header::LOCATION)
+                .and_then(|value| url.join(value.to_str().ok()?).ok());
+            if location.is_some() {
+                return Ok(Page {
+                    url,
+                    code,
+                    body: String::new(),
+                    location,
+                });
+            }
+        }
         let mut bytes = Vec::new();
         while let Some(chunk) = response.chunk().await? {
             if bytes.len() + chunk.len() > MAX_BODY {
@@ -173,6 +197,7 @@ impl Engine {
             url,
             code,
             body: String::from_utf8_lossy(&bytes).into_owned(),
+            location: None,
         })
     }
 
@@ -197,9 +222,14 @@ impl Engine {
     }
 
     async fn find_login(&self, page: Page) -> Result<Option<LoginForm>> {
-        let redirect = script_redirect(&page.url, &page.body, |url| {
-            is_challenge(url) && self.permits_portal(url) && *url != page.url
-        });
+        let is_portal_redirect =
+            |url: &Url| is_challenge(url) && self.permits_portal(url) && *url != page.url;
+        let redirect = page
+            .location
+            .as_ref()
+            .filter(|url| is_portal_redirect(url))
+            .cloned()
+            .or_else(|| script_redirect(&page.url, &page.body, is_portal_redirect));
         let from_portal = is_challenge(&page.url)
             || self
                 .portal
@@ -215,25 +245,29 @@ impl Engine {
         let Some(redirect) = redirect else {
             return Ok(None);
         };
-        let page = Self::get_page(&self.portal_client, &redirect).await?;
+        let page = match Self::get_page(&self.portal_client, &redirect).await {
+            Ok(page) if (200..300).contains(&page.code) => page,
+            _ if self.portal.is_none() => {
+                let url = fresh_login_url(redirect.clone());
+                Self::get_page(&self.portal_client, &url)
+                    .await
+                    .context("Could not refresh the discovered login page")?
+            }
+            result => result?,
+        };
         anyhow::ensure!(
-            (200..300).contains(&page.code),
+            (200..300).contains(&page.code) && page.url.origin() == redirect.origin(),
             "Portal did not serve a login page"
         );
         login_form(&page.url, &page.body).map(Some)
     }
 
     async fn direct_login(&self, portal: &Url) -> Result<Option<LoginForm>> {
-        let mut url = portal.clone();
-        if matches!(url.path(), "/" | "/login") {
-            // The request uses an opaque query. The form supplies its own challenge.
-            let marker = SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .unwrap_or_default()
-                .as_nanos() as u64;
-            url.set_path("/login");
-            url.set_query(Some(&format!("{marker:016x}")));
-        }
+        let url = if matches!(portal.path(), "/" | "/login") {
+            fresh_login_url(portal.clone())
+        } else {
+            portal.clone()
+        };
         let page = Self::get_page(&self.portal_client, &url)
             .await
             .context("Configured portal is unavailable")?;
@@ -422,6 +456,18 @@ fn validate_http(url: &Url) -> Result<()> {
         bail!("Invalid portal URL");
     }
     Ok(())
+}
+
+fn fresh_login_url(mut portal: Url) -> Url {
+    // The request uses an opaque query. The form supplies its own challenge.
+    let marker = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos() as u64;
+    portal.set_path("/login");
+    portal.set_query(Some(&format!("{marker:016x}")));
+    portal.set_fragment(None);
+    portal
 }
 
 fn is_challenge(url: &Url) -> bool {
