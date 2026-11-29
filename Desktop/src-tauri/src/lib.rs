@@ -17,6 +17,9 @@ use tauri::{
 };
 use tauri_plugin_autostart::ManagerExt;
 
+#[cfg(windows)]
+const WINDOWS_PROBE: &str = "http://www.msftconnecttest.com/connecttest.txt";
+
 #[derive(Clone, Serialize)]
 struct Activity {
     at: u64,
@@ -285,10 +288,15 @@ async fn perform(app: &AppHandle, action: NetworkAction) -> Snapshot {
         let renew = monitor && renewal_due(&mut data, Instant::now());
         (state.generation.load(Ordering::SeqCst), data.settings.clone(), renew)
     };
-    let engine = match Engine::with_probe_and_portal(DEFAULT_PROBE, &settings.portal_url) {
+    let engine = Engine::with_probe_and_portal(DEFAULT_PROBE, &settings.portal_url);
+    #[cfg(windows)]
+    let engine = engine.and_then(|engine| {
+        engine.with_fallback_probe(WINDOWS_PROBE, "Microsoft Connect Test")
+    });
+    let engine = match engine {
         Ok(e) => e,
         Err(_) => {
-            publish(app, Status::Unstable, status_message(Status::Unstable));
+            publish(app, Status::Unstable, "無法使用校園入口網址，請檢查設定");
             return snapshot(&state);
         }
     };
@@ -302,7 +310,7 @@ async fn perform(app: &AppHandle, action: NetworkAction) -> Snapshot {
         }
         attempted_login = true;
         publish(app, Status::Authenticating, status_message(Status::Authenticating));
-        Some((settings.username, password))
+        Some((settings.username.clone(), password))
     };
     let (status, renewed) = match action {
         NetworkAction::Check => (engine.check().await, None),
@@ -324,6 +332,10 @@ async fn perform(app: &AppHandle, action: NetworkAction) -> Snapshot {
         let message = match (status, renewed) {
             (Status::Online, Some(true)) => "校園登入已續期",
             (Status::Online, Some(false)) => "網路連線正常，續期尚未確認",
+            (Status::Unstable, _) if settings.portal_url.trim().is_empty() => {
+                "外網探測未找到校園登入頁，請在設定填入校園入口網址"
+            }
+            (Status::Unstable, _) => "無法取得校園登入表單，請檢查入口網址與校園網路",
             _ => status_message(status),
         };
         publish(app, status, message);

@@ -30,12 +30,15 @@ impl Fixture {
     fn campus_form(&self) -> bool {
         matches!(
             self.mode,
-            "direct" | "campus_http" | "campus_js" | "foreign_redirect"
+            "direct" | "campus_http" | "campus_js" | "foreign_redirect" | "windows_fallback"
         )
     }
 }
 
 async fn probe(State(state): State<Fixture>) -> Response {
+    if matches!(state.mode, "windows_fallback" | "windows_unrelated") {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    }
     if state.online.load(Ordering::SeqCst) {
         if state.mode == "direct"
             && state.submitted.load(Ordering::SeqCst)
@@ -61,6 +64,18 @@ async fn probe(State(state): State<Fixture>) -> Response {
         _ => Redirect::temporary("/fgtauth?from-url").into_response(),
     }
 }
+
+async fn windows_probe(State(state): State<Fixture>) -> Response {
+    if state.mode == "windows_unrelated" {
+        return "<title>Other network</title>".into_response();
+    }
+    if state.online.load(Ordering::SeqCst) {
+        "Microsoft Connect Test".into_response()
+    } else {
+        Redirect::temporary("/login?from-url").into_response()
+    }
+}
+
 async fn campus_portal(State(state): State<Fixture>, OriginalUri(uri): OriginalUri) -> Response {
     let query = uri.query().unwrap();
     if matches!(state.mode, "direct" | "foreign_redirect") {
@@ -166,6 +181,7 @@ async fn fixture(mode: &'static str) -> (Engine, Fixture, tokio::task::JoinHandl
     let app = Router::new()
         .route("/", post(submit))
         .route("/probe", get(probe))
+        .route("/connecttest.txt", get(windows_probe))
         .route("/login", get(campus_portal))
         .route("/keepalive", get(keepalive))
         .route("/fgtauth", get(portal))
@@ -226,6 +242,45 @@ async fn reconnects_through_saved_portal_after_external_probe_stops_working() {
         assert_eq!(state.visits.load(Ordering::SeqCst), visit);
         assert_eq!(state.keepalive_visits.load(Ordering::SeqCst), visit);
     }
+    server.abort();
+}
+
+#[tokio::test]
+async fn reconnects_without_a_saved_portal_when_the_primary_probe_has_no_redirect() {
+    let (engine, state, server) = fixture("windows_fallback").await;
+    let fallback = format!("http://127.0.0.1:{}/connecttest.txt", state.port);
+    let engine = engine
+        .with_fallback_probe(&fallback, "Microsoft Connect Test")
+        .unwrap();
+
+    assert_eq!(
+        engine
+            .reconnect(|| Some(("s+中文&= 123".into(), "secret&=+\"'\\ 密碼".into())))
+            .await,
+        Status::Online
+    );
+    assert!(state.submitted.load(Ordering::SeqCst));
+    assert_eq!(state.keepalive_visits.load(Ordering::SeqCst), 1);
+
+    assert_eq!(
+        engine.reconnect(|| panic!("already online")).await,
+        Status::Online
+    );
+    server.abort();
+}
+
+#[tokio::test]
+async fn windows_fallback_does_not_treat_an_unrelated_200_as_online() {
+    let (engine, state, server) = fixture("windows_unrelated").await;
+    let fallback = format!("http://127.0.0.1:{}/connecttest.txt", state.port);
+    let engine = engine
+        .with_fallback_probe(&fallback, "Microsoft Connect Test")
+        .unwrap();
+    assert_eq!(
+        engine.reconnect(|| panic!("unrelated portal")).await,
+        Status::Unstable
+    );
+    assert!(!state.submitted.load(Ordering::SeqCst));
     server.abort();
 }
 

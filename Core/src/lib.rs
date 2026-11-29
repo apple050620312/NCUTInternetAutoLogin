@@ -66,8 +66,33 @@ pub enum Status {
 pub struct Engine {
     client: Client,
     portal_client: Client,
-    probe: Url,
+    probe: Probe,
+    fallback_probe: Option<Probe>,
     portal: Option<Url>,
+}
+
+#[derive(Clone)]
+struct Probe {
+    url: Url,
+    expected_body: Option<&'static str>,
+}
+
+impl Probe {
+    fn new(url: &str, expected_body: Option<&'static str>) -> Result<Self> {
+        let url = Url::parse(url)?;
+        validate_http(&url)?;
+        Ok(Self { url, expected_body })
+    }
+
+    fn is_online(&self, page: &Page) -> bool {
+        page.url == self.url
+            && match self.expected_body {
+                Some(expected) => {
+                    page.code == 200 && page.body.trim_end_matches(['\r', '\n']) == expected
+                }
+                None => page.code == 204,
+            }
+    }
 }
 
 struct Page {
@@ -98,8 +123,7 @@ impl Engine {
     }
 
     pub fn with_probe_and_portal(probe: &str, portal: &str) -> Result<Self> {
-        let probe = Url::parse(probe)?;
-        validate_http(&probe)?;
+        let probe = Probe::new(probe, None)?;
         let portal = parse_portal_address(portal)?;
         let cookies = Arc::new(reqwest::cookie::Jar::default());
         let client = client_builder(cookies.clone())
@@ -124,8 +148,15 @@ impl Engine {
             client,
             portal_client,
             probe,
+            fallback_probe: None,
             portal,
         })
+    }
+
+    /// Add a second HTTP probe that verifies connectivity by its expected response text.
+    pub fn with_fallback_probe(mut self, url: &str, expected_body: &'static str) -> Result<Self> {
+        self.fallback_probe = Some(Probe::new(url, Some(expected_body))?);
+        Ok(self)
     }
 
     async fn page(mut response: Response) -> Result<Page> {
@@ -209,22 +240,38 @@ impl Engine {
         self.find_login(page).await
     }
 
+    async fn probe_connection(&self, probe: &Probe) -> Result<Option<Connection>> {
+        let page = Self::get_page(&self.client, &probe.url)
+            .await
+            .context("Network check failed")?;
+        if probe.is_online(&page) {
+            return Ok(Some(Connection::Online));
+        }
+        Ok(self
+            .find_login(page)
+            .await?
+            .map(|form| Connection::NeedsLogin(Box::new(form))))
+    }
+
     async fn discover(&self) -> Result<Connection> {
-        let login = match Self::get_page(&self.client, &self.probe).await {
-            Ok(page) if page.code == 204 && page.url == self.probe => {
-                return Ok(Connection::Online)
+        let mut result = self.probe_connection(&self.probe).await;
+        if let Ok(Some(connection)) = result {
+            return Ok(connection);
+        }
+        if let Some(probe) = &self.fallback_probe {
+            result = self.probe_connection(probe).await;
+            if let Ok(Some(connection)) = result {
+                return Ok(connection);
             }
-            Ok(page) => self.find_login(page).await,
-            Err(error) => Err(error).context("Network check failed"),
-        };
-        let login = match (login, &self.portal) {
-            (Ok(Some(form)), _) => Some(form),
-            (_, Some(portal)) => self.direct_login(portal).await?,
-            (result, None) => result?,
-        };
-        login
-            .map(|form| Connection::NeedsLogin(Box::new(form)))
-            .context("No Fortinet portal found")
+        }
+        if let Some(portal) = &self.portal {
+            return self
+                .direct_login(portal)
+                .await?
+                .map(|form| Connection::NeedsLogin(Box::new(form)))
+                .context("No Fortinet portal found");
+        }
+        result?.context("No Fortinet portal found")
     }
 
     pub async fn check(&self) -> Status {
@@ -290,14 +337,22 @@ impl Engine {
         let _ = self.authenticate(form, username, password).await;
         for delay in VERIFICATION_DELAYS_MS {
             tokio::time::sleep(Duration::from_millis(delay)).await;
-            if Self::get_page(&self.client, &self.probe)
-                .await
-                .is_ok_and(|page| page.code == 204 && page.url == self.probe)
-            {
+            if self.probe_is_online(&self.probe).await {
                 return Ok(Status::Online);
+            }
+            if let Some(probe) = &self.fallback_probe {
+                if self.probe_is_online(probe).await {
+                    return Ok(Status::Online);
+                }
             }
         }
         Ok(Status::LoginFailed)
+    }
+
+    async fn probe_is_online(&self, probe: &Probe) -> bool {
+        Self::get_page(&self.client, &probe.url)
+            .await
+            .is_ok_and(|page| probe.is_online(&page))
     }
 
     async fn authenticate(&self, form: LoginForm, username: &str, password: &str) -> Result<bool> {
@@ -309,7 +364,9 @@ impl Engine {
             .form(&[
                 (
                     "4Tredir",
-                    form.return_url.as_deref().unwrap_or(self.probe.as_str()),
+                    form.return_url
+                        .as_deref()
+                        .unwrap_or(self.probe.url.as_str()),
                 ),
                 ("magic", form.magic.as_str()),
                 ("username", username),
