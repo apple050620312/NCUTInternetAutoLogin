@@ -41,7 +41,9 @@ shift
 . "$script"`;
 
 async function fixture(mode, operation = 'login', options = {}) {
-  let online = ['online', 'monitor', 'disabled', 'unconfirmed'].includes(mode);
+  const unavailableChallenge = ['stale_http', 'stale_js', 'closed_challenge'].includes(mode);
+  let online = ['online', 'monitor', 'disabled', 'unconfirmed'].includes(mode) ||
+    (unavailableChallenge && operation === 'run');
   const gateway = ['direct', 'closed_post', 'monitor', 'disabled', 'unconfirmed', 'pin_origin',
     'gateway_offline', 'foreign_keepalive', 'foreign_redirect'].includes(mode);
   const campusForm = gateway || mode === 'campus_http' || mode === 'campus_js';
@@ -85,32 +87,49 @@ esac`);
 
   const server = http.createServer(async (request, response) => {
     try {
-      const origin = `http://127.0.0.1:${response.socket.localPort}`;
+      const gatewayHost = `localhost:${response.socket.localPort}`;
+      const origin = `http://${request.headers.host}`;
       const url = new URL(request.url, origin);
       if (url.pathname === '/probe') {
         probeAttempts += 1;
         if (mode === 'closed_post' && probeAttempts === 2) { response.writeHead(503).end(); return; }
         if (mode === 'monitor' && attempts.length === 1 && keepalives === 1 &&
             Number(await readFile(clock, 'utf8')) >= 65) online = false;
+        if (unavailableChallenge && operation === 'run' && probeAttempts === 2) online = false;
         if (online) { response.writeHead(204).end(); return; }
         if (mode === 'unrelated') { response.end('<title>Other network</title>'); return; }
         if (mode === 'direct' || mode === 'gateway_offline') { request.socket.destroy(); return; }
         if (gateway && mode !== 'pin_origin') { response.writeHead(503).end(); return; }
-        const target = mode === 'pin_origin'
-          ? `http://localhost:${response.socket.localPort}/fgtauth?url-token`
-          : campusForm ? '/login?url-token' : '/fgtauth?url-token';
-        if (mode === 'js' || mode === 'campus_js') {
+        const path = campusForm && mode !== 'campus_js' && mode !== 'pin_origin'
+          ? '/login?url-token' : '/fgtauth?url-token';
+        const differentOrigin = unavailableChallenge || mode === 'campus_js' || mode === 'pin_origin';
+        const target = differentOrigin ? `http://${gatewayHost}${path}` : path;
+        if (mode === 'campus_js' || mode === 'stale_js') {
+          response.end(`<html><head><script>window.location="${target}";</script></head></html>`);
+        } else if (mode === 'js') {
           response.end(`<script>window.location.replace('${target}');</script>`);
         } else {
-          response.writeHead(302, { Location: target }).end();
+          response.writeHead(302, { Location: mode === 'closed_challenge' ? '/redirect' : target }).end();
         }
+        return;
+      }
+      if (url.pathname === '/redirect' && mode === 'closed_challenge') {
+        response.writeHead(302, { Location: `http://${gatewayHost}/fgtauth?url-token` }).end();
         return;
       }
       if (url.pathname === '/fgtauth' || url.pathname === '/login') {
         challengePaths.push(request.url);
+        if (unavailableChallenge || mode === 'campus_js') assert.equal(url.host, gatewayHost);
         if (mode === 'gateway_offline') { response.writeHead(503).end(); return; }
-        const campus = url.pathname === '/login';
-        if (campus && gateway) assert.match(url.search, /^\?[0-9a-f]{16}$/);
+        if (unavailableChallenge && url.pathname === '/fgtauth') {
+          if (mode === 'closed_challenge') request.socket.destroy();
+          else response.writeHead(410).end();
+          return;
+        }
+        const campus = url.pathname === '/login' || mode === 'campus_js';
+        if (url.pathname === '/login' && (gateway || unavailableChallenge)) {
+          assert.match(url.search, /^\?[0-9a-f]{16}$/);
+        }
         const title = mode === 'wrong_title' ? 'Other network' : '國立勤益科技大學';
         const action = mode === 'foreign_form' ? 'http://example.com/steal' : campus ? '/' : '/auth';
         const token = campus ? `fixture-${challengePaths.length}` : 'token&amp;special';
@@ -245,6 +264,20 @@ test('OpenWrt accepts both portal paths and preserves the original challenge and
   }
 });
 
+test('OpenWrt refreshes an unavailable login page with the gateway setting blank', async t => {
+  for (const mode of ['stale_http', 'stale_js', 'closed_challenge']) {
+    await t.test(mode, async () => {
+      const result = await fixture(mode);
+      assert.equal(result.output, 'online');
+      assert.equal(result.code, 0);
+      assert.match(result.challengePaths[0], /^\/fgtauth\?url-token$/);
+      assert.match(result.challengePaths[1], /^\/login\?[0-9a-f]{16}$/);
+      assert.deepEqual(result.attempts, ['/']);
+      assert.equal(result.keepalives, 1);
+    });
+  }
+});
+
 test('OpenWrt uses the local gateway when the external probe cannot open a connection', async () => {
   for (const mode of ['direct', 'closed_post', 'pin_origin']) {
     const result = await fixture(mode);
@@ -293,6 +326,14 @@ test('OpenWrt renews on schedule and recovers when the monitored connection drop
   assert.deepEqual(result.sleepDelays, [17, 17, 17, 9, 17, 17]);
   assert.equal(result.keepalives, 2);
   assert.notEqual(result.challengePaths[0], result.challengePaths[1]);
+});
+
+test('OpenWrt background monitoring reconnects through a discovered gateway', async () => {
+  const result = await fixture('stale_js', 'run', { stop: '10' });
+  assert.equal(result.code, 0);
+  assert.equal(result.output, 'online');
+  assert.deepEqual(result.clockAtLogin, [5]);
+  assert.equal(result.keepalives, 1);
 });
 
 test('OpenWrt reports an unconfirmed online renewal and leaves a disabled renewal idle', async () => {

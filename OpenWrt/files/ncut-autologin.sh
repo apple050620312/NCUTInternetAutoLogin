@@ -17,8 +17,8 @@ log() {
 
 request() {
     response=$(curl --disable --silent --show-error --globoff \
-        --connect-timeout 4 --max-time 12 --max-redirs 5 --max-filesize 262144 \
-        --proto '=http,https' --proto-redir '=http,https' --noproxy '*' \
+        --connect-timeout 4 --max-time 12 --max-filesize 262144 \
+        --proto '=http,https' --noproxy '*' \
         --header 'Cache-Control: no-cache' \
         --cookie "$WORK/cookies" --cookie-jar "$WORK/cookies" \
         --output "$WORK/page" --write-out '%{http_code}\n%{url_effective}\n%{redirect_url}\n' \
@@ -82,17 +82,41 @@ is_challenge() {
     return 1
 }
 
+get_page() {
+    request_url=$1
+    redirect_origin=$2
+    redirects=0
+    remaining_time=4
+    redirect_deadline=$(($(uptime_seconds) + remaining_time))
+    while request --max-time "$remaining_time" -- "$request_url"; do
+        [ -n "$LOCATION" ] || return 0
+        if [ -n "$redirect_origin" ]; then
+            [ "$(origin "$LOCATION")" = "$redirect_origin" ] || return 1
+        elif is_challenge "$LOCATION"; then
+            # Keep the portal URL even if its first login page is unavailable.
+            return 0
+        fi
+        remaining_time=$((redirect_deadline - $(uptime_seconds)))
+        [ "$redirects" -lt 5 ] && [ "$remaining_time" -gt 0 ] || return 1
+        redirects=$((redirects + 1))
+        request_url=$LOCATION
+    done
+    return 1
+}
+
 probe() {
     STATUS=unstable
     CHALLENGE=
-    request --location --max-time 4 "$PROBE" || return 0
+    get_page "$PROBE" "" || return 0
     if [ "$HTTP_CODE" = 204 ] && [ "$EFFECTIVE" = "$PROBE" ]; then
         STATUS=online
         return 0
     fi
     [ "$VALID_GATEWAY" = 1 ] || return 0
     discovered=$EFFECTIVE
-    if ! is_challenge "$discovered"; then
+    if [ -n "$LOCATION" ]; then
+        discovered=$LOCATION
+    elif ! is_challenge "$discovered"; then
         discovered=$(resolve_url "$(script_redirect)" "$EFFECTIVE") || return 0
     fi
     is_challenge "$discovered" || return 0
@@ -160,17 +184,20 @@ parse_form() {
 
 discovered_form() {
     expected_origin=$(origin "$CHALLENGE") || return 1
-    if [ "$CHALLENGE" != "$EFFECTIVE" ]; then
-        request --location --max-time 4 "$CHALLENGE" || return 1
+    if [ "$CHALLENGE" != "$EFFECTIVE" ] && ! get_page "$CHALLENGE" "$expected_origin"; then
+        HTTP_CODE=000
     fi
-    parse_form "$expected_origin"
+    case "$HTTP_CODE" in
+        2??) parse_form "$expected_origin" ;;
+        *) [ -z "$GATEWAY" ] && direct_form "$expected_origin" ;;
+    esac
 }
 
 direct_form() {
-    [ -n "$GATEWAY" ] || return 1
+    [ -n "$1" ] || return 1
     marker=$(hexdump -n 8 -e '8/1 "%02x"' /dev/urandom) || return 1
     [ "${#marker}" -eq 16 ] || return 1
-    request --max-time 4 "$GATEWAY/login?$marker" && parse_form "$GATEWAY"
+    request --max-time 4 "$1/login?$marker" && parse_form "$1"
 }
 
 submit_form() {
@@ -217,7 +244,7 @@ recover() {
     fi
     if [ "$STATUS" = needs_login ] && discovered_form; then
         :
-    elif ! direct_form; then
+    elif ! direct_form "$GATEWAY"; then
         if [ "$STATUS" = needs_login ]; then STATUS=login_failed; fi
         return 0
     fi
@@ -291,7 +318,7 @@ while :; do
         if [ "$STATUS" = online ]; then deadline=$(($(uptime_seconds) + RENEWAL_SECONDS)); fi
     elif [ "$RENEWAL_SECONDS" -gt 0 ] && [ "$(uptime_seconds)" -ge "$deadline" ]; then
         RENEWED=0
-        if [ -n "$USERNAME" ] && [ -n "$PASSWORD" ] && direct_form; then
+        if [ -n "$USERNAME" ] && [ -n "$PASSWORD" ] && direct_form "$GATEWAY"; then
             submit_form
             if ! verify_online; then STATUS=login_failed; fi
         fi
