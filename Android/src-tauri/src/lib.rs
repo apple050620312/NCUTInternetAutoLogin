@@ -10,10 +10,11 @@ pub fn run() {
 mod bridge {
     use jni::{
         objects::{JObject, JString},
-        sys::{jboolean, jstring},
+        sys::jstring,
         JNIEnv,
     };
-    use ncut_core::{Engine, Status};
+    use ncut_core::{parse_portal_address, Engine};
+    use serde_json::json;
     use std::sync::OnceLock;
 
     #[no_mangle]
@@ -21,42 +22,88 @@ mod bridge {
         mut env: JNIEnv,
         _object: JObject,
         username: JString,
-        password: JString,
-        login: jboolean,
+        password_supplier: JObject,
+        portal_url: JString,
+        discovered_portal_url: JString,
     ) -> jstring {
+        const UNSTABLE: &str = r#"{"status":"unstable"}"#;
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let username: String = env.get_string(&username)?.into();
-            let password: String = env.get_string(&password)?.into();
+            let portal_url: String = env.get_string(&portal_url)?.into();
+            let discovered_portal_url: String = env.get_string(&discovered_portal_url)?.into();
             static RUNTIME: OnceLock<tokio::runtime::Runtime> = OnceLock::new();
             let runtime =
                 RUNTIME.get_or_init(|| tokio::runtime::Runtime::new().expect("Network runtime"));
-            let status = runtime.block_on(async {
-                let Ok(engine) = Engine::new() else {
-                    return Status::Unstable;
+            let response = runtime.block_on(async {
+                let Ok(engine) = Engine::with_portal(&portal_url, &discovered_portal_url) else {
+                    return UNSTABLE.to_owned();
                 };
-                let status = engine.check().await;
-                if login != 0 && status == Status::NeedsLogin {
-                    engine
-                        .connect(&username, &password)
-                        .await
-                        .unwrap_or(Status::LoginFailed)
+                let result = if password_supplier.is_null() {
+                    engine.check().await
                 } else {
-                    status
-                }
+                    engine
+                        .reconnect(|| {
+                            if username.trim().is_empty() {
+                                return None;
+                            }
+                            let password = read_password(&mut env, &password_supplier)?;
+                            Some((username, password))
+                        })
+                        .await
+                };
+                json!({
+                    "status": result.status,
+                    "discoveredPortalUrl": result.discovered_portal_url,
+                })
+                .to_string()
             });
-            Ok::<_, jni::errors::Error>(
-                serde_json::to_value(status)
-                    .unwrap()
-                    .as_str()
-                    .unwrap()
-                    .to_owned(),
-            )
+            Ok::<_, jni::errors::Error>(response)
         }));
-        let status = match result {
-            Ok(Ok(value)) => value,
-            _ => "unstable".to_owned(),
+        let response = match &result {
+            Ok(Ok(value)) => value.as_str(),
+            _ => UNSTABLE,
         };
-        env.new_string(status)
+        env.new_string(response)
+            .map(|s| s.into_raw())
+            .unwrap_or(std::ptr::null_mut())
+    }
+
+    fn read_password(env: &mut JNIEnv<'_>, supplier: &JObject<'_>) -> Option<String> {
+        let result = env
+            .call_method(supplier, "call", "()Ljava/lang/Object;", &[])
+            .and_then(|value| value.l())
+            .and_then(|value| {
+                if value.is_null() {
+                    return Ok(None);
+                }
+                let string = JString::from(value);
+                env.get_string(&string).map(|value| Some(value.into()))
+            });
+        match result {
+            Ok(password) => password,
+            Err(_) => {
+                if env.exception_check().unwrap_or(false) {
+                    let _ = env.exception_clear();
+                }
+                None
+            }
+        }
+    }
+
+    #[no_mangle]
+    pub extern "system" fn Java_tw_edu_ncut_autologin_mobile_NativeBridge_normalizePortalUrl(
+        mut env: JNIEnv,
+        _object: JObject,
+        address: JString,
+    ) -> jstring {
+        let Ok(address) = env.get_string(&address) else {
+            return std::ptr::null_mut();
+        };
+        let address: String = address.into();
+        let Ok(portal) = parse_portal_address(&address) else {
+            return std::ptr::null_mut();
+        };
+        env.new_string(portal.map(|url| url.to_string()).unwrap_or_default())
             .map(|s| s.into_raw())
             .unwrap_or(std::ptr::null_mut())
     }

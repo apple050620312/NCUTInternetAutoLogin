@@ -21,9 +21,11 @@ Headless Rust CLI: one-shot status/login and interruptible daemon,
 Protocol fixtures, build checks, desktop UI checks, CI across desktops,
    documentation and legacy migration.
 
-## Protocol requirements from existing implementation
+## Protocol requirements
 
-- Probe http://www.gstatic.com/generate_204; only 204 means online.
+- Check connectivity with Cloudflare DNS-over-HTTPS.
+- Try the saved campus gateway when offline. Use gstatic to discover an origin
+  when the saved gateway cannot supply a valid form or no gateway is saved.
 - Recognize HTTP redirects and window.location Fortinet redirects.
 - Preserve cookies while visiting /fgtauth?<magic> and submitting credentials.
 - Submit 4Tredir, magic, username, password as URL encoded form data.

@@ -1,4 +1,4 @@
-use ncut_core::{parse_portal_address, Engine, Settings, Status, DEFAULT_PROBE};
+use ncut_core::{parse_portal_address, Engine, Settings, Status};
 use serde::Serialize;
 use std::{
     collections::VecDeque,
@@ -18,7 +18,7 @@ use tauri::{
 use tauri_plugin_autostart::ManagerExt;
 
 #[cfg(windows)]
-const WINDOWS_PROBE: &str = "http://www.msftconnecttest.com/connecttest.txt";
+const WINDOWS_DISCOVERY_URL: &str = "http://www.msftconnecttest.com/connecttest.txt";
 
 #[derive(Clone, Serialize)]
 struct Activity {
@@ -128,6 +128,7 @@ async fn save_settings(
     let state = app.state::<AppState>();
     let _operation = state.operation.lock().await;
     let old = snapshot(&state);
+    settings.discovered_portal_url = old.settings.discovered_portal_url;
     let entry = credential(&settings.username)?;
     if let Some(password) = password.as_ref() {
         if password.is_empty() {
@@ -152,10 +153,9 @@ async fn save_settings(
         }
         .map_err(|_| "無法更新開機啟動設定".to_string())?;
     }
-    let bytes = serde_json::to_vec_pretty(&settings).map_err(|_| "設定序列化失敗".to_string())?;
     {
         let mut data = state.data.lock().unwrap();
-        if write_settings(&state.path, &bytes).is_err() {
+        if write_settings(&state.path, &settings).is_err() {
             if startup_changed {
                 let _ = if was_enabled {
                     startup.enable()
@@ -193,9 +193,7 @@ async fn set_monitoring(app: AppHandle, enabled: bool) -> Result<Snapshot, Strin
         }
         let mut settings = data.settings.clone();
         settings.auto_connect = enabled;
-        let bytes =
-            serde_json::to_vec_pretty(&settings).map_err(|_| "設定序列化失敗".to_string())?;
-        write_settings(&state.path, &bytes).map_err(|_| "無法寫入設定檔".to_string())?;
+        write_settings(&state.path, &settings).map_err(|_| "無法寫入設定檔".to_string())?;
         data.settings = settings;
         data.next_renewal = None;
         state.generation.fetch_add(1, Ordering::SeqCst);
@@ -210,7 +208,8 @@ async fn set_monitoring(app: AppHandle, enabled: bool) -> Result<Snapshot, Strin
     Ok(snapshot(&state))
 }
 
-fn write_settings(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
+fn write_settings(path: &std::path::Path, settings: &Settings) -> std::io::Result<()> {
+    let bytes = serde_json::to_vec_pretty(settings).map_err(std::io::Error::other)?;
     let temporary = path.with_extension("json.tmp");
     fs::write(&temporary, bytes)?;
     fs::rename(temporary, path)
@@ -288,11 +287,9 @@ async fn perform(app: &AppHandle, action: NetworkAction) -> Snapshot {
         let renew = monitor && renewal_due(&mut data, Instant::now());
         (state.generation.load(Ordering::SeqCst), data.settings.clone(), renew)
     };
-    let engine = Engine::with_probe_and_portal(DEFAULT_PROBE, &settings.portal_url);
+    let engine = Engine::with_portal(&settings.portal_url, &settings.discovered_portal_url);
     #[cfg(windows)]
-    let engine = engine.and_then(|engine| {
-        engine.with_fallback_probe(WINDOWS_PROBE, "Microsoft Connect Test")
-    });
+    let engine = engine.and_then(|engine| engine.with_fallback_discovery(WINDOWS_DISCOVERY_URL));
     let engine = match engine {
         Ok(e) => e,
         Err(_) => {
@@ -301,7 +298,6 @@ async fn perform(app: &AppHandle, action: NetworkAction) -> Snapshot {
         }
     };
     publish(app, Status::Checking, status_message(Status::Checking));
-    let interval = renewal_interval(&settings);
     let mut attempted_login = false;
     let credentials = || {
         let password = credential(&settings.username).ok()?.get_password().ok()?;
@@ -312,7 +308,7 @@ async fn perform(app: &AppHandle, action: NetworkAction) -> Snapshot {
         publish(app, Status::Authenticating, status_message(Status::Authenticating));
         Some((settings.username.clone(), password))
     };
-    let (status, renewed) = match action {
+    let (result, renewed) = match action {
         NetworkAction::Check => (engine.check().await, None),
         NetworkAction::Monitor if renew => {
             let renewed = engine.renew(credentials).await;
@@ -322,14 +318,34 @@ async fn perform(app: &AppHandle, action: NetworkAction) -> Snapshot {
             (engine.reconnect(credentials).await, None)
         }
     };
-    if generation == state.generation.load(Ordering::SeqCst) {
-        if let Some(interval) = interval.filter(|_| attempted_login && status == Status::Online) {
-            let mut data = state.data.lock().unwrap();
-            if generation == state.generation.load(Ordering::SeqCst) {
+    let status = result.status;
+    let cache_error = {
+        let mut data = state.data.lock().unwrap();
+        if generation != state.generation.load(Ordering::SeqCst) {
+            drop(data);
+            return snapshot(&state);
+        }
+        let mut cache_error = false;
+        if let Some(portal) = result.discovered_portal_url {
+            let mut settings = data.settings.clone();
+            settings.discovered_portal_url = portal;
+            if write_settings(&state.path, &settings).is_ok() {
+                data.settings = settings;
+                data.next_renewal = None;
+            } else {
+                cache_error = true;
+            }
+        }
+        if attempted_login && status == Status::Online {
+            if let Some(interval) = renewal_interval(&data.settings) {
                 data.next_renewal = Some(Instant::now() + interval);
             }
         }
+        cache_error
+    };
+    if generation == state.generation.load(Ordering::SeqCst) {
         let message = match (status, renewed) {
+            _ if cache_error => "已找到校園入口，但無法寫入設定檔",
             (Status::Online, Some(true)) => "校園登入已續期",
             (Status::Online, Some(false)) => "網路連線正常，續期尚未確認",
             (Status::Unstable, _) if settings.portal_url.trim().is_empty() => {

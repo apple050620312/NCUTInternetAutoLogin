@@ -2,14 +2,14 @@ include $(TOPDIR)/rules.mk
 
 PKG_NAME:=ncut-autologin
 PKG_VERSION:=4.0.0
-PKG_RELEASE:=3
+PKG_RELEASE:=4
 include $(INCLUDE_DIR)/package.mk
 
 define Package/ncut-autologin
   SECTION:=net
   CATEGORY:=Network
   TITLE:=NCUT campus network auto login
-  DEPENDS:=+curl +ca-bundle
+  DEPENDS:=+curl +ca-bundle +jsonfilter
   PKGARCH:=all
 endef
 

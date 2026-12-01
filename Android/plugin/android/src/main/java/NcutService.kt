@@ -33,12 +33,11 @@ class NcutService : Service() {
         job?.cancel(false)
         val current = ++generation
         job = executor.scheduleWithFixedDelay({
-            if (store.enabled && generation == current) {
-                val status = runCatching { NativeBridge.run(store, true) }.getOrDefault("unstable")
-                if (store.enabled && generation == current) {
-                    store.record(status)
-                    getSystemService(NotificationManager::class.java).notify(204, notification(status))
-                }
+            val status = runCatching {
+                NativeBridge.run(store, true) { store.enabled && generation == current }
+            }.getOrDefault("unstable")
+            if (status != null && store.enabled && generation == current) {
+                getSystemService(NotificationManager::class.java).notify(204, notification(status))
             }
         }, 0, store.interval, TimeUnit.SECONDS)
         return START_STICKY

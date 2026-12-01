@@ -11,12 +11,13 @@ type Settings = {
   auto_connect: boolean;
   start_at_login: boolean;
   portal_url: string;
+  discovered_portal_url: string;
   renewal_minutes: number;
 };
 type Activity = { at: number; status: Status; message: string };
 type Snapshot = { settings: Settings; status: Status; history: Activity[]; has_password: boolean };
 let state: Snapshot = {
-  settings: { username: '', interval_seconds: 15, auto_connect: false, start_at_login: false, portal_url: '', renewal_minutes: 30 },
+  settings: { username: '', interval_seconds: 15, auto_connect: false, start_at_login: false, portal_url: '', discovered_portal_url: '', renewal_minutes: 30 },
   status: 'stopped',
   history: [],
   has_password: false,
@@ -61,6 +62,8 @@ function render(updateForm = false) {
   el('monitor-label').textContent = state.settings.auto_connect ? `每 ${state.settings.interval_seconds} 秒自動檢查` : '自動檢查已關閉';
   el('credential-label').textContent = state.has_password ? '密碼已儲存於此裝置' : '密碼只保留在此裝置';
   el<HTMLInputElement>('password').placeholder = state.has_password ? '保留已儲存的密碼' : '校園網路密碼';
+  const learnedPortal = state.settings.discovered_portal_url;
+  el<HTMLInputElement>('portal').placeholder = learnedPortal ? '自動使用 ' + learnedPortal : '留空時自動偵測';
   if (updateForm) {
     el<HTMLInputElement>('username').value = state.settings.username;
     el<HTMLInputElement>('portal').value = state.settings.portal_url;
@@ -91,7 +94,7 @@ async function command(name: string, args?: Record<string, unknown>, updateForm 
 }
 el('settings-form').addEventListener('submit', async event => {
   event.preventDefault();
-  const settings: Settings = {
+  const settings: Omit<Settings, 'discovered_portal_url'> = {
     username: el<HTMLInputElement>('username').value.trim(),
     portal_url: el<HTMLInputElement>('portal').value.trim(),
     interval_seconds: Number(el<HTMLInputElement>('interval').value),

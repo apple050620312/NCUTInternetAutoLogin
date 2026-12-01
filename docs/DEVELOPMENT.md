@@ -97,14 +97,21 @@ configured; packages use the platform's normal unsigned-app prompts.
 
 ## Protocol and migration
 
-The Rust core recognizes `/fgtauth?<token>` and `/login?<token>` challenges.
-A saved desktop gateway can serve a fresh form at `/login?<opaque value>` before
-Internet access is available and during an active session. The core validates
-the NCUT title and submits the form fields and cookies to the same origin.
-It visits the same-origin `/keepalive?<session>` destination once if the login
-response directs it there. Desktop schedules renewal while auto-connect is on.
-A 204 from `http://www.gstatic.com/generate_204` confirms Internet access,
-including when the gateway closes the POST without a reply.
+All variants check Internet access through Cloudflare DNS-over-HTTPS at
+`1.1.1.1`, querying `example.com`. OpenWrt verifies TLS against
+`cloudflare-dns.com` while connecting directly to the same IP.
+The check requires HTTP 200 and a DNS JSON response with status 0.
+The same check verifies connectivity when the gateway closes the POST without a reply.
+
+When offline, the client asks its saved gateway for a fresh form at
+`/login?<opaque value>`. If a form is unavailable, it uses
+`http://www.gstatic.com/generate_204` to find a `/fgtauth?<token>` or
+`/login?<token>` challenge. The client saves the validated gateway origin for
+later use. A configured portal limits discovery and authentication to that origin.
+The login flow validates the NCUT title, submits the form fields and cookies
+to the same origin, and follows a same-origin `/keepalive?<session>` destination
+supplied by the portal. Desktop and OpenWrt can renew through a configured gateway
+while auto-connect is on.
 Gateway hostnames/public IPs are supported. HTTPS validation stays enabled.
 HTTP is the existing campus protocol and does not encrypt credentials; title
 checks alone cannot authenticate a server. Use trusted campus networks.

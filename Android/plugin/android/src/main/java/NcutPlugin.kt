@@ -21,13 +21,13 @@ class SaveArgs {
     var username: String = ""
     var password: String? = null
     var interval: Long = 30
+    var portalUrl: String? = null
 }
 
 @TauriPlugin
 class NcutPlugin(private val activity: Activity) : Plugin(activity) {
     private val store = Store(activity)
     private val executor = Executors.newSingleThreadExecutor()
-    @Volatile private var generation = 0
     override fun onResume(activity: AppCompatActivity) {
         if (store.enabled) {
             try { ContextCompat.startForegroundService(activity, Intent(activity, NcutService::class.java)) }
@@ -39,8 +39,7 @@ class NcutPlugin(private val activity: Activity) : Plugin(activity) {
     @Command fun save(invoke: Invoke) {
         try {
             val args = invoke.parseArgs(SaveArgs::class.java)
-            store.save(args.username.trim(), args.password, args.interval)
-            generation++
+            store.save(args.username.trim(), args.password, args.interval, args.portalUrl)
             if (store.enabled) ContextCompat.startForegroundService(activity, Intent(activity, NcutService::class.java))
             resolve(invoke)
         } catch (error: IllegalArgumentException) { invoke.reject(error.message ?: "請確認帳號設定") }
@@ -60,7 +59,6 @@ class NcutPlugin(private val activity: Activity) : Plugin(activity) {
         } catch (_: Exception) { store.enabled = false; invoke.reject("無法啟動自動連線，請稍後重試") }
     }
     @Command fun stop(invoke: Invoke) {
-        generation++
         store.enabled = false
         activity.stopService(Intent(activity, NcutService::class.java))
         store.record("stopped")
@@ -69,19 +67,15 @@ class NcutPlugin(private val activity: Activity) : Plugin(activity) {
     @Command fun check(invoke: Invoke) { network(invoke, false) }
     @Command fun connect(invoke: Invoke) { network(invoke, true) }
     private fun network(invoke: Invoke, login: Boolean) {
-        val current = generation
+        val revision = store.settingsRevision
         executor.execute {
             try {
-                if (current != generation) { resolve(invoke); return@execute }
-                store.record("checking")
-                val status = NativeBridge.run(store, login)
-                if (current == generation) store.record(status)
+                NativeBridge.run(store, login, showProgress = true) { store.settingsRevision == revision }
                 resolve(invoke)
-            } catch (_: Exception) { if (current == generation) store.record("unstable"); invoke.reject("無法確認連線，請稍後重試") }
+            } catch (_: Exception) { invoke.reject("無法確認連線，請稍後重試") }
         }
     }
     @Command fun forget(invoke: Invoke) {
-        generation++
         store.enabled = false
         activity.stopService(Intent(activity, NcutService::class.java))
         try { store.forget(); resolve(invoke) } catch (_: Exception) { invoke.reject("無法移除帳號，請稍後重試") }

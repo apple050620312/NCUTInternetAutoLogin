@@ -9,15 +9,19 @@
 3. 重新登入管理頁面，開啟「網路 → 校園網路」。
 4. 填寫校園帳號與密碼，開啟「自動重新連線」，儲存並套用。
 
-頁面可以查看連線狀態與立即登入。預設每 15 秒檢查一次；連線失敗時會逐步延長
-等待時間，恢復後回到設定的檢查間隔。路由器重新開機後會繼續自動連線。
+頁面可以查看連線狀態與立即登入。預設每 15 秒使用 Cloudflare 的 HTTPS DNS API 檢查連線。
+連線失敗時會逐步延長等待時間，恢復後回到設定的檢查間隔。路由器重新開機後會繼續自動連線。
 
-「校園入口網址」留空時，程式會跟隨外網探測收到的校園導向。若該登入頁無法開啟，
-程式會向同一個閘道取得新登入表單。手動填寫入口可在探測未收到校園導向時直接聯絡閘道。
-填寫入口並開啟自動重新連線後，預設每 30 分鐘在線續登。「在線續登間隔」可依網段調整，填 0 可停用續登。
+連線檢查失敗時，程式會先向「校園入口網址」指定的閘道或上次驗證的閘道取得新登入表單。
+入口未設定或暫時無法取得有效表單時，才使用 `http://www.gstatic.com/generate_204` 探索校園入口。
+手動指定的閘道優先使用，登入請求僅送往該閘道。
+
+「校園入口網址」留空時，程式會將驗證後的入口協定、主機與通訊埠存入 `/etc/ncut-autologin.gateway`。
+LuCI 會在欄位中顯示自動取得的網址，重新開機後仍可用於斷線重連。手動填寫入口網址並啟用自動重新連線
+後，程式預設每 30 分鐘在線續登。「在線續登間隔」可依網段調整，填 0 可停用續登。
 續登確認後，`logread -e ncut-autologin` 會顯示 `renewed`。
 
-安裝時如果提示缺少套件，請先安裝 `curl` 與 `ca-bundle`。
+安裝時如果提示缺少套件，請先安裝 `curl`、`ca-bundle` 與 `jsonfilter`。
 `.apk` 安裝包適用於 OpenWrt 25.12 及之後使用 `apk` 的版本。自製套件不在
 官方信任金鑰內，因此必須使用 `--allow-untrusted`；這是 OpenWrt apk 的安全要求。
 
@@ -38,6 +42,7 @@ chmod 600 /etc/config/ncut-autologin
 ```sh
 ncut-autologin check       # 查看目前連線
 ncut-autologin login       # 立即登入
+ncut-autologin gateway     # 查看自動取得的校園入口
 logread -e ncut-autologin   # 查看紀錄
 ```
 
@@ -50,6 +55,7 @@ logread -e ncut-autologin   # 查看紀錄
 `/etc/init.d/ncut_autologin`，避免重複登入。
 
 移除前先關閉自動連線，再從「系統 → 軟體」解除安裝。
-需要清除帳號密碼時，一併刪除 `/etc/config/ncut-autologin`。
+需要清除帳號密碼時，刪除 `/etc/config/ncut-autologin`。自動取得的入口網址可從
+`/etc/ncut-autologin.gateway` 清除。
 
 [開發與建置](../docs/DEVELOPMENT.md)

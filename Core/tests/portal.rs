@@ -24,6 +24,8 @@ struct Fixture {
     submitted: Arc<AtomicBool>,
     keepalive_visits: Arc<AtomicUsize>,
     verification_attempts: Arc<AtomicUsize>,
+    discovery_visits: Arc<AtomicUsize>,
+    discovery_available: Arc<AtomicBool>,
 }
 
 impl Fixture {
@@ -37,33 +39,60 @@ impl Fixture {
                 | "windows_fallback"
                 | "stale_http"
                 | "stale_js"
+                | "stale_html"
+                | "cached"
         )
     }
 }
 
-async fn probe(State(state): State<Fixture>) -> Response {
-    if matches!(state.mode, "windows_fallback" | "windows_unrelated") {
+async fn connectivity(State(state): State<Fixture>, headers: HeaderMap) -> Response {
+    assert_eq!(headers["accept"], "application/dns-json");
+    assert!(!headers.contains_key("cookie"));
+    if !state.online.load(Ordering::SeqCst) {
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     }
-    if state.online.load(Ordering::SeqCst) {
-        if state.mode == "direct"
-            && state.submitted.load(Ordering::SeqCst)
-            && state.verification_attempts.fetch_add(1, Ordering::SeqCst) < 2
-        {
-            return StatusCode::SERVICE_UNAVAILABLE.into_response();
-        }
+    if state.mode == "direct"
+        && state.submitted.load(Ordering::SeqCst)
+        && state.verification_attempts.fetch_add(1, Ordering::SeqCst) < 2
+    {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    }
+    let reply = r#"{"Status":0,"Question":[{"name":"example.com","type":1}]}"#;
+    match state.mode {
+        "doh_wrong_type" => reply.into_response(),
+        "doh_invalid_json" => ([("content-type", "application/dns-json")], "{").into_response(),
+        "doh_dns_error" => (
+            [("content-type", "application/dns-json")],
+            r#"{"Status":2}"#,
+        )
+            .into_response(),
+        "doh_redirect" => Redirect::temporary("/dns-reply").into_response(),
+        _ => ([("content-type", "application/dns-json")], reply).into_response(),
+    }
+}
+
+async fn probe(State(state): State<Fixture>) -> Response {
+    state.discovery_visits.fetch_add(1, Ordering::SeqCst);
+    if !state.discovery_available.load(Ordering::SeqCst)
+        || matches!(
+            state.mode,
+            "windows_fallback" | "windows_unrelated" | "direct"
+        )
+    {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    }
+    if state.online.load(Ordering::SeqCst) || state.mode.starts_with("doh_") {
         return StatusCode::NO_CONTENT.into_response();
     }
     match state.mode {
         "unrelated" => "<title>Other network</title>".into_response(),
         "large" => "x".repeat(300_000).into_response(),
-        "direct" => StatusCode::SERVICE_UNAVAILABLE.into_response(),
         "js" => "<script>window.location = '/fgtauth?from-url';</script>".into_response(),
         "campus_http" => Redirect::temporary("/login?from-url").into_response(),
         "campus_js" => {
             "<script>window.location.replace('/login?from-url');</script>".into_response()
         }
-        "stale_http" => Redirect::temporary("/fgtauth?stale").into_response(),
+        "stale_http" | "stale_html" => Redirect::temporary("/fgtauth?stale").into_response(),
         "stale_js" => format!(
             r#"<html><head><script>window.location="http://127.0.0.1:{}/fgtauth?stale";</script></head></html>"#,
             state.port,
@@ -73,6 +102,7 @@ async fn probe(State(state): State<Fixture>) -> Response {
             Redirect::temporary(&format!("http://localhost:{}/fgtauth?from-url", state.port))
                 .into_response()
         }
+        "cached" => "<script>window.location = '/login?from-url';</script>".into_response(),
         _ => Redirect::temporary("/fgtauth?from-url").into_response(),
     }
 }
@@ -88,12 +118,25 @@ async fn windows_probe(State(state): State<Fixture>) -> Response {
     }
 }
 
-async fn campus_portal(State(state): State<Fixture>, OriginalUri(uri): OriginalUri) -> Response {
+async fn campus_portal(
+    State(state): State<Fixture>,
+    OriginalUri(uri): OriginalUri,
+    headers: HeaderMap,
+) -> Response {
     let query = uri.query().unwrap();
+    if matches!(state.mode, "wrong_title" | "foreign_form") {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    if state.mode == "changed_gateway"
+        && headers["host"].to_str().unwrap().starts_with("localhost:")
+    {
+        return StatusCode::GONE.into_response();
+    }
     if matches!(
         state.mode,
-        "direct" | "foreign_redirect" | "stale_http" | "stale_js"
-    ) {
+        "direct" | "foreign_redirect" | "stale_http" | "stale_js" | "stale_html"
+    ) || (state.mode == "cached" && query != "from-url")
+    {
         assert_eq!(query.len(), 16);
         assert!(query.bytes().all(|byte| byte.is_ascii_hexdigit()));
     } else {
@@ -116,6 +159,9 @@ async fn campus_portal(State(state): State<Fixture>, OriginalUri(uri): OriginalU
 async fn portal(State(state): State<Fixture>) -> Response {
     if matches!(state.mode, "stale_http" | "stale_js") {
         return StatusCode::GONE.into_response();
+    }
+    if state.mode == "stale_html" {
+        return "<title>國立勤益科技大學</title><p>請重新登入</p>".into_response();
     }
     let visit = state.visits.fetch_add(1, Ordering::SeqCst) + 1;
     let title = if state.mode == "wrong_title" {
@@ -195,10 +241,22 @@ async fn fixture(mode: &'static str) -> (Engine, Fixture, tokio::task::JoinHandl
         submitted: Arc::new(AtomicBool::new(false)),
         keepalive_visits: Arc::new(AtomicUsize::new(0)),
         verification_attempts: Arc::new(AtomicUsize::new(0)),
+        discovery_visits: Arc::new(AtomicUsize::new(0)),
+        discovery_available: Arc::new(AtomicBool::new(true)),
     };
     let app = Router::new()
         .route("/", post(submit))
         .route("/probe", get(probe))
+        .route("/dns-query", get(connectivity))
+        .route(
+            "/dns-reply",
+            get(|| async {
+                (
+                    [("content-type", "application/dns-json")],
+                    r#"{"Status":0}"#,
+                )
+            }),
+        )
         .route("/connecttest.txt", get(windows_probe))
         .route("/login", get(campus_portal))
         .route("/keepalive", get(keepalive))
@@ -206,26 +264,101 @@ async fn fixture(mode: &'static str) -> (Engine, Fixture, tokio::task::JoinHandl
         .route("/auth", post(submit))
         .with_state(state.clone());
     let origin = format!("http://{addr}");
-    let probe = format!("{origin}/probe");
     let portal = if matches!(mode, "direct" | "foreign_redirect") {
-        &origin
+        origin.as_str()
     } else {
         ""
     };
     let server = tokio::spawn(async move {
         axum::serve(listener, app).await.unwrap();
     });
-    (
-        Engine::with_probe_and_portal(&probe, portal).unwrap(),
-        state,
-        server,
+    (test_engine(state.port, portal, ""), state, server)
+}
+
+fn test_engine(port: u16, manual: &str, learned: &str) -> Engine {
+    Engine::with_endpoints(
+        &format!("http://127.0.0.1:{port}/dns-query"),
+        &format!("http://127.0.0.1:{port}/probe"),
+        manual,
+        learned,
     )
+    .unwrap()
+}
+
+#[tokio::test]
+async fn a_valid_doh_reply_confirms_connectivity() {
+    let (engine, state, server) = fixture("cached").await;
+    state.online.store(true, Ordering::SeqCst);
+    let result = engine.reconnect(|| panic!("already online")).await;
+    assert_eq!(result.status, Status::Online);
+    assert_eq!(result.discovered_portal_url, None);
+    assert_eq!(state.discovery_visits.load(Ordering::SeqCst), 0);
+    server.abort();
+}
+
+#[tokio::test]
+async fn invalid_doh_and_gstatic_204_do_not_confirm_connectivity() {
+    for mode in [
+        "doh_wrong_type",
+        "doh_invalid_json",
+        "doh_dns_error",
+        "doh_redirect",
+    ] {
+        let (engine, state, server) = fixture(mode).await;
+        state.online.store(true, Ordering::SeqCst);
+        let result = engine.check().await;
+        assert_eq!(result.status, Status::Unstable, "{mode}");
+        assert_eq!(result.discovered_portal_url, None);
+        assert_eq!(state.discovery_visits.load(Ordering::SeqCst), 1);
+        server.abort();
+    }
+}
+
+#[tokio::test]
+async fn reuses_a_learned_origin_in_a_new_engine_without_gstatic() {
+    let (engine, state, server) = fixture("cached").await;
+    let result = engine.check().await;
+    assert_eq!(result.status, Status::NeedsLogin);
+    let learned = result.discovered_portal_url.unwrap();
+    assert_eq!(learned, format!("http://127.0.0.1:{}/", state.port));
+    assert!(!state.submitted.load(Ordering::SeqCst));
+
+    state.discovery_available.store(false, Ordering::SeqCst);
+    let result = test_engine(state.port, "", &learned)
+        .reconnect(|| Some(("s+中文&= 123".into(), "secret&=+\"'\\ 密碼".into())))
+        .await;
+    assert_eq!(result.status, Status::Online);
+    assert_eq!(result.discovered_portal_url, None);
+    assert_eq!(state.keepalive_visits.load(Ordering::SeqCst), 1);
+    assert_eq!(state.discovery_visits.load(Ordering::SeqCst), 1);
+    server.abort();
+}
+
+#[tokio::test]
+async fn replaces_an_unavailable_learned_origin_but_respects_a_manual_pin() {
+    let (_, state, server) = fixture("changed_gateway").await;
+    let unavailable = format!("http://localhost:{}/", state.port);
+    let learned = format!("http://127.0.0.1:{}/", state.port);
+    let result = test_engine(state.port, &unavailable, &learned)
+        .reconnect(|| panic!("manual origin is unavailable"))
+        .await;
+    assert_eq!(result.status, Status::Unstable);
+    assert_eq!(result.discovered_portal_url, None);
+    assert_eq!(state.discovery_visits.load(Ordering::SeqCst), 1);
+
+    let result = test_engine(state.port, "", &unavailable)
+        .reconnect(|| Some(("s+中文&= 123".into(), "secret&=+\"'\\ 密碼".into())))
+        .await;
+    assert_eq!(result.status, Status::Online);
+    assert_eq!(result.discovered_portal_url, Some(learned));
+    assert_eq!(state.discovery_visits.load(Ordering::SeqCst), 2);
+    server.abort();
 }
 #[tokio::test]
 async fn redirects_cookies_form_encoding_and_verification() {
     for mode in ["http", "js", "campus_http", "campus_js"] {
         let (engine, state, server) = fixture(mode).await;
-        assert_eq!(engine.check().await, Status::NeedsLogin);
+        assert_eq!(engine.check().await.status, Status::NeedsLogin);
         assert_eq!(
             engine
                 .connect("s+中文&= 123", "secret&=+\"'\\ 密碼")
@@ -235,7 +368,7 @@ async fn redirects_cookies_form_encoding_and_verification() {
         );
         assert!(state.submitted.load(Ordering::SeqCst));
         assert_eq!(state.visits.load(Ordering::SeqCst), 2);
-        assert_eq!(engine.check().await, Status::Online);
+        assert_eq!(engine.check().await.status, Status::Online);
         server.abort();
     }
 }
@@ -245,7 +378,7 @@ async fn reconnects_through_saved_portal_after_external_probe_stops_working() {
     let (engine, state, server) = fixture("direct").await;
     state.online.store(true, Ordering::SeqCst);
     assert_eq!(
-        engine.reconnect(|| panic!("already online")).await,
+        engine.reconnect(|| panic!("already online")).await.status,
         Status::Online
     );
     for visit in 1..=2 {
@@ -254,12 +387,14 @@ async fn reconnects_through_saved_portal_after_external_probe_stops_working() {
         assert_eq!(
             engine
                 .reconnect(|| Some(("s+中文&= 123".into(), "secret&=+\"'\\ 密碼".into())))
-                .await,
+                .await
+                .status,
             Status::Online
         );
         assert_eq!(state.visits.load(Ordering::SeqCst), visit);
         assert_eq!(state.keepalive_visits.load(Ordering::SeqCst), visit);
     }
+    assert_eq!(state.discovery_visits.load(Ordering::SeqCst), 0);
     server.abort();
 }
 
@@ -267,21 +402,20 @@ async fn reconnects_through_saved_portal_after_external_probe_stops_working() {
 async fn reconnects_without_a_saved_portal_when_the_primary_probe_has_no_redirect() {
     let (engine, state, server) = fixture("windows_fallback").await;
     let fallback = format!("http://127.0.0.1:{}/connecttest.txt", state.port);
-    let engine = engine
-        .with_fallback_probe(&fallback, "Microsoft Connect Test")
-        .unwrap();
+    let engine = engine.with_fallback_discovery(&fallback).unwrap();
 
     assert_eq!(
         engine
             .reconnect(|| Some(("s+中文&= 123".into(), "secret&=+\"'\\ 密碼".into())))
-            .await,
+            .await
+            .status,
         Status::Online
     );
     assert!(state.submitted.load(Ordering::SeqCst));
     assert_eq!(state.keepalive_visits.load(Ordering::SeqCst), 1);
 
     assert_eq!(
-        engine.reconnect(|| panic!("already online")).await,
+        engine.reconnect(|| panic!("already online")).await.status,
         Status::Online
     );
     server.abort();
@@ -289,12 +423,13 @@ async fn reconnects_without_a_saved_portal_when_the_primary_probe_has_no_redirec
 
 #[tokio::test]
 async fn reconnects_without_a_saved_portal_after_a_discovered_challenge_expires() {
-    for mode in ["stale_http", "stale_js"] {
+    for mode in ["stale_http", "stale_js", "stale_html"] {
         let (engine, state, server) = fixture(mode).await;
         assert_eq!(
             engine
                 .reconnect(|| Some(("s+中文&= 123".into(), "secret&=+\"'\\ 密碼".into())))
-                .await,
+                .await
+                .status,
             Status::Online,
             "{mode}"
         );
@@ -309,11 +444,9 @@ async fn reconnects_without_a_saved_portal_after_a_discovered_challenge_expires(
 async fn windows_fallback_does_not_treat_an_unrelated_200_as_online() {
     let (engine, state, server) = fixture("windows_unrelated").await;
     let fallback = format!("http://127.0.0.1:{}/connecttest.txt", state.port);
-    let engine = engine
-        .with_fallback_probe(&fallback, "Microsoft Connect Test")
-        .unwrap();
+    let engine = engine.with_fallback_discovery(&fallback).unwrap();
     assert_eq!(
-        engine.reconnect(|| panic!("unrelated portal")).await,
+        engine.reconnect(|| panic!("unrelated portal")).await.status,
         Status::Unstable
     );
     assert!(!state.submitted.load(Ordering::SeqCst));
@@ -354,7 +487,6 @@ async fn verifies_connectivity_when_gateway_closes_the_post() {
     let (_, state, probe_server) = fixture("direct").await;
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let gateway = format!("http://{}", listener.local_addr().unwrap());
-    let probe = format!("http://127.0.0.1:{}/probe", state.port);
     let gateway_state = state.clone();
     let gateway_server = tokio::spawn(async move {
         let (mut connection, _) = listener.accept().await.unwrap();
@@ -387,7 +519,7 @@ async fn verifies_connectivity_when_gateway_closes_the_post() {
         // Closing without sending headers reproduces the observed transport failure.
     });
 
-    let engine = Engine::with_probe_and_portal(&probe, &gateway).unwrap();
+    let engine = test_engine(state.port, &gateway, "");
     assert_eq!(
         engine.connect("trial", "fixture").await.unwrap(),
         Status::Online

@@ -3,18 +3,21 @@ import { test, expect } from '@playwright/test';
 test('mobile account, connection, pause and removal workflow', async ({ page }) => {
   await page.addInitScript(() => {
     Object.defineProperty(window, 'isTauri', { value: true });
-    let state = { username: '', interval: 30, enabled: false, status: 'stopped', hasPassword: false, history: [] as { at: number; status: string }[] };
+    const defaults = { username: '', interval: 30, portalUrl: '', discoveredPortalUrl: '', enabled: false, status: 'stopped', hasPassword: false, history: [] as { at: number; status: string }[] };
+    let state = structuredClone(defaults);
     Object.defineProperty(window, '__TAURI_INTERNALS__', { value: {
-      invoke: async (_: string, args: { action: string; payload: { username?: string; password?: string; interval?: number } }) => {
+      invoke: async (_: string, args: { action: string; payload: { username?: string; password?: string; interval?: number; portalUrl?: string } }) => {
         if (args.action === 'start' && !state.hasPassword) throw '請先儲存帳號與密碼';
         if (args.action === 'save') {
           if (!args.payload.password && !state.hasPassword) throw '請輸入密碼';
           state.username = args.payload.username!; state.interval = args.payload.interval!; state.hasPassword = true;
+          state.portalUrl = args.payload.portalUrl ?? state.portalUrl;
         }
+        if (args.action === 'check' && !state.portalUrl) state.discoveredPortalUrl = 'http://192.0.2.35:1000/';
         if (args.action === 'connect') { state.status = 'online'; state.history.push({ at: Date.now() / 1000, status: 'online' }); }
         if (args.action === 'start') state.enabled = true;
         if (args.action === 'stop') { state.enabled = false; state.status = 'stopped'; }
-        if (args.action === 'forget') state = { username: '', interval: 30, enabled: false, status: 'stopped', hasPassword: false, history: [] };
+        if (args.action === 'forget') state = structuredClone(defaults);
         return structuredClone(state);
       },
     } });
@@ -32,6 +35,20 @@ test('mobile account, connection, pause and removal workflow', async ({ page }) 
   await page.getByRole('button', { name: '儲存設定' }).click();
   await expect(page.getByRole('status')).toHaveText('已儲存');
   await expect(page.getByLabel('密碼', { exact: true })).toHaveValue('');
+  const portal = page.getByLabel('校園入口網址（選填）');
+  await expect(portal).toHaveAttribute('placeholder', '留空時自動偵測');
+  await page.getByRole('button', { name: '檢查連線' }).click();
+  await expect(portal).toHaveAttribute('placeholder', 'http://192.0.2.35:1000/');
+  await expect(portal).toHaveValue('');
+  await portal.fill('https://192.0.2.42:1003/');
+  await page.getByRole('button', { name: '儲存設定' }).click();
+  await expect(page.getByRole('status')).toHaveText('已儲存');
+  await expect(portal).toHaveValue('https://192.0.2.42:1003/');
+  await portal.clear();
+  await page.getByRole('button', { name: '儲存設定' }).click();
+  await expect(page.getByRole('status')).toHaveText('已儲存');
+  await expect(portal).toHaveValue('');
+  await expect(portal).toHaveAttribute('placeholder', 'http://192.0.2.35:1000/');
   await page.getByRole('button', { name: '立即連線' }).click();
   await expect(page.getByRole('heading', { level: 1 })).toHaveText('網路已連線');
   await monitor.check();
@@ -50,5 +67,6 @@ test('mobile account, connection, pause and removal workflow', async ({ page }) 
   await page.getByRole('button', { name: '移除帳號', exact: true }).click();
   await page.getByRole('dialog').getByRole('button', { name: '移除帳號' }).click();
   await expect(page.getByLabel('帳號', { exact: true })).toHaveValue('');
+  await expect(portal).toHaveAttribute('placeholder', '留空時自動偵測');
   await expect(page.getByText('尚無連線紀錄')).toBeVisible();
 });

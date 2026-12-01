@@ -14,3 +14,5 @@ anyhow.workspace = true
 tokio.workspace = true
 serde_json.workspace = true
 clap = { version = "4", features = ["derive", "env"] }
+dirs = "7"
+tempfile = "3"
