@@ -1,4 +1,14 @@
 import { test, expect } from '@playwright/test';
+import { isNewer } from '../../Core/web/update';
+
+test('only a later release version is an update', () => {
+  for (const [latest, current] of [['4.10.0', '4.9.1'], ['5.0.0', '4.9.9'], ['4.1.1', '4.1.0']]) {
+    expect(isNewer(latest, current)).toBe(true);
+    expect(isNewer(current, latest)).toBe(false);
+  }
+  expect(isNewer('4.1.0', '4.1.0')).toBe(false);
+  expect(isNewer('latest', '4.1.0')).toBe(false);
+});
 
 test('mobile account, connection, pause and removal workflow', async ({ page }) => {
   await page.addInitScript(() => {
@@ -7,6 +17,8 @@ test('mobile account, connection, pause and removal workflow', async ({ page }) 
     let state = structuredClone(defaults);
     Object.defineProperty(window, '__TAURI_INTERNALS__', { value: {
       invoke: async (_: string, args: { action: string; payload: { username?: string; password?: string; interval?: number; portalUrl?: string } }) => {
+        if (args.action === 'latestVersion') return { version: '9.8.7' };
+        if (args.action === 'openRelease') document.documentElement.dataset.release = 'opened';
         if (args.action === 'start' && !state.hasPassword) throw '請先儲存帳號與密碼';
         if (args.action === 'save') {
           if (!args.payload.password && !state.hasPassword) throw '請輸入密碼';
@@ -23,6 +35,10 @@ test('mobile account, connection, pause and removal workflow', async ({ page }) 
     } });
   });
   await page.goto('/');
+  const update = page.getByRole('region', { name: '軟體更新' });
+  await expect(update).toContainText('新版本 9.8.7 已推出');
+  await update.getByRole('button', { name: '前往下載' }).click();
+  await expect(page.locator('html')).toHaveAttribute('data-release', 'opened');
   const monitor = page.getByRole('switch', { name: '自動重新連線' });
   await monitor.click();
   await expect(page.getByRole('alert')).toHaveText('請先儲存帳號與密碼');

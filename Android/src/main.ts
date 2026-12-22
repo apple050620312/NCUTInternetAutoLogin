@@ -3,6 +3,8 @@ import { createIcons, Wifi, Network, Play, Pause, RefreshCw, Eye, EyeOff, Save, 
 import './style.css';
 import logo from '../../Core/assets/app-icon.png';
 import { statusLabels as labels, type NetworkStatus } from '../../Core/web/status';
+import { isNewer, watchForUpdates } from '../../Core/web/update';
+import { version as currentVersion } from '../package.json';
 
 type Snapshot = {
   username: string;
@@ -19,7 +21,8 @@ let busy = false;
 let requestVersion = 0;
 document.querySelector('#app')!.innerHTML = `
 <header><img class="brand-mark" src="${logo}" alt="NCUT Logo"><div><strong>NCUT 校園網路</strong><span>勤益科技大學</span></div></header>
-<main><section class="connection"><span id="status-icon"><i data-lucide="wifi"></i></span><h1 id="status" aria-live="polite"></h1><p id="detail"></p><div class="actions"><button id="connect" class="primary"><i data-lucide="play"></i>立即連線</button><button id="check" class="icon-button" title="檢查連線" aria-label="檢查連線"><i data-lucide="refresh-cw"></i></button></div></section>
+<main><section id="update" class="update" role="region" aria-label="軟體更新" hidden><span id="update-text"></span><button id="open-release">前往下載</button></section>
+<section class="connection"><span id="status-icon"><i data-lucide="wifi"></i></span><h1 id="status" aria-live="polite"></h1><p id="detail"></p><div class="actions"><button id="connect" class="primary"><i data-lucide="play"></i>立即連線</button><button id="check" class="icon-button" title="檢查連線" aria-label="檢查連線"><i data-lucide="refresh-cw"></i></button></div></section>
 <section class="monitor"><div><strong>自動重新連線</strong><span id="monitor-label"></span></div><input id="monitor" type="checkbox" role="switch" aria-label="自動重新連線"></section>
 <section class="settings"><h2>校園帳號</h2><form id="form"><label for="username">帳號</label><input id="username" autocomplete="username" placeholder="s + 學號" maxlength="256" required><label for="password">密碼</label><div class="password-field"><input id="password" type="password" autocomplete="current-password"><button id="eye" type="button" class="icon-button" title="顯示密碼" aria-label="顯示密碼"><i data-lucide="eye"></i></button></div>
 <label for="portal">校園入口網址（選填）</label><input id="portal" type="url" autocomplete="off" autocapitalize="none" spellcheck="false">
@@ -85,6 +88,12 @@ el('eye').addEventListener('click', () => { const input = el<HTMLInputElement>('
 el('forget').addEventListener('click', () => el<HTMLDialogElement>('confirm').showModal());
 el('cancel').addEventListener('click', () => el<HTMLDialogElement>('confirm').close());
 el('confirm-forget').addEventListener('click', () => { el<HTMLDialogElement>('confirm').close(); return action('forget', {}, true); });
+el('open-release').addEventListener('click', () => action('openRelease'));
 icons(); render(true); await action('snapshot', {}, true, true);
+if (isTauri()) void watchForUpdates(async () => {
+  const { version } = await invoke<{ version: string }>('plugin:ncut-mobile|execute', { action: 'latestVersion', payload: {} });
+  el('update').hidden = !isNewer(version, currentVersion);
+  el('update-text').textContent = `新版本 ${version} 已推出`;
+});
 setInterval(() => { if (!busy && !document.hidden) void action('snapshot', {}, false, true); }, 3000);
 document.addEventListener('visibilitychange', () => { if (!document.hidden && !busy) void action('snapshot', {}, false, true); });

@@ -12,7 +12,15 @@ async fn execute<R: Runtime>(
     payload: serde_json::Value,
 ) -> Result<serde_json::Value, String> {
     if ![
-        "snapshot", "save", "start", "stop", "check", "connect", "forget",
+        "snapshot",
+        "save",
+        "start",
+        "stop",
+        "check",
+        "connect",
+        "forget",
+        "latestVersion",
+        "openRelease",
     ]
     .contains(&action.as_str())
     {

@@ -4,6 +4,8 @@ import { createIcons, Wifi, RefreshCw, Play, Pause, Eye, EyeOff, Save, Trash2, N
 import './style.css';
 import logo from '../../Core/assets/app-icon.png';
 import { statusLabels as labels, type NetworkStatus as Status } from '../../Core/web/status';
+import { watchForUpdates } from '../../Core/web/update';
+import { version } from '../package.json';
 
 type Settings = {
   username: string;
@@ -25,8 +27,9 @@ let state: Snapshot = {
 let busy = false;
 const app = document.querySelector<HTMLDivElement>('#app')!;
 app.innerHTML = `
-  <header><div class="brand"><img class="brand-mark" src="${logo}" alt="NCUT Logo"><div><strong>NCUT 校園網路</strong><span>勤益科技大學</span></div></div><span class="version">4.0</span></header>
+  <header><div class="brand"><img class="brand-mark" src="${logo}" alt="NCUT Logo"><div><strong>NCUT 校園網路</strong><span>勤益科技大學</span></div></div><span class="version">${version}</span></header>
   <main>
+    <section id="update" class="update" role="region" aria-label="軟體更新" hidden><span id="update-text"></span><button id="install-update">更新並重新啟動</button></section>
     <section class="connection" aria-labelledby="status-heading">
       <div class="section-label">連線狀態</div>
       <div class="status-row"><span id="status-icon" class="status-icon"><i data-lucide="wifi"></i></span><div><h1 id="status-heading" aria-live="polite"></h1><p id="status-detail"></p></div></div>
@@ -115,6 +118,15 @@ el('show-password').addEventListener('click', () => {
 el('connect').addEventListener('click', () => command('connect_now'));
 el('check').addEventListener('click', () => command('check_now'));
 el('pause').addEventListener('click', () => command('set_monitoring', { enabled: false }, true));
+el('install-update').addEventListener('click', async () => {
+  const button = el<HTMLButtonElement>('install-update');
+  button.disabled = true; button.textContent = '正在更新'; el('notice').hidden = true;
+  try { await invoke('install_update'); }
+  catch (error) {
+    el('notice').textContent = typeof error === 'string' ? error : '更新未完成，請稍後重試'; el('notice').hidden = false;
+    button.disabled = false; button.textContent = '更新並重新啟動';
+  }
+});
 el('clear').addEventListener('click', () => command('clear_history'));
 icons(); render(true);
 if (isTauri()) {
@@ -124,4 +136,9 @@ if (isTauri()) {
     if (changed) render();
   });
   await command('get_snapshot', undefined, true);
+  void watchForUpdates(async () => {
+    const latest = await invoke<string | null>('check_update');
+    el('update').hidden = !latest;
+    if (latest) el('update-text').textContent = `新版本 ${latest} 已推出`;
+  });
 } else { el('notice').hidden = false; el('notice').textContent = '無法連接，請稍後重試'; }

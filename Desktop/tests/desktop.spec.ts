@@ -21,6 +21,8 @@ test('desktop IPC workflow and responsive layout', async ({ page }) => {
       transformCallback: () => 1,
       invoke: async (name: string, args: { settings?: typeof state.settings; password?: string; enabled?: boolean }) => {
         if (name === 'plugin:event|listen') return 1;
+        if (name === 'check_update') return '9.8.7';
+        if (name === 'install_update') throw '無法下載更新，請稍後重試';
         if (name === 'save_settings') { state.settings = { ...state.settings, ...args.settings }; state.has_password = !!args.password; }
         if (name === 'connect_now') { state.status = 'online'; state.history.push({ at: Math.floor(Date.now() / 1000), status: 'online', message: '網路連線正常' }); }
         if (name === 'set_monitoring') { state.settings.auto_connect = args.enabled!; state.status = 'stopped'; }
@@ -43,6 +45,11 @@ test('desktop IPC workflow and responsive layout', async ({ page }) => {
   await expect(page.getByLabel('密碼', { exact: true })).toHaveValue('');
   await expect(portal).toHaveValue('http://192.0.2.1:1000/');
   await expect(page.getByLabel('在線續登間隔')).toHaveValue('10');
+  const update = page.getByRole('region', { name: '軟體更新' });
+  await expect(update).toContainText('新版本 9.8.7 已推出');
+  await update.getByRole('button', { name: '更新並重新啟動' }).click();
+  await expect(page.getByRole('alert')).toHaveText('無法下載更新，請稍後重試');
+  await expect(update.getByRole('button', { name: '更新並重新啟動' })).toBeEnabled();
   await page.getByRole('button', { name: '立即連線' }).click();
   await expect(page.getByRole('heading', { level: 1 })).toHaveText('網路已連線');
   await expect(page.getByText('網路連線正常', { exact: true })).toBeVisible();

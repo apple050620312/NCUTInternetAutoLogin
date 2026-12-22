@@ -67,5 +67,6 @@ footer { display: flex; align-items: center; justify-content: space-between; gap
 footer > span { display: flex; align-items: center; gap: 7px; }
 .text-button { font-size: 11px; padding: 0; border: none; background: transparent; color: #7b8a80; }
 .text-button svg { width: 13px; }
+.update { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px; background: #e6f2ea; border-left: 3px solid #277b53; padding: 12px; margin-bottom: 20px; font-size: 13px; }
 [hidden] { display: none !important; }
 @media (max-width: 650px) { header { padding: 18px 20px; } main { padding: 23px 20px; } .workspace { grid-template-columns: minmax(0, 1fr); gap: 28px; } .activity { border-left: 0; border-top: 1px solid #dce4de; padding: 22px 0 0; } #monitor-label { margin-left: 0; width: 100%; margin-top: 3px; } footer { padding: 0 20px 18px; flex-wrap: wrap; } h1 { font-size: 22px; } }

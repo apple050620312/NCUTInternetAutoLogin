@@ -22,4 +22,13 @@ if ((await stat(matches[0])).size === 0) throw new Error('Installer is empty');
 const output = platform === 'android' ? '.tools' : 'release-assets';
 await mkdir(output, { recursive: true });
 await copyFile(matches[0], join(output, definition.name));
+// Signed builds also carry the files for in-app updates. macOS updates use an archive of the app.
+if (process.env.UPDATER === 'true') {
+  if (platform === 'macos') {
+    const archives = (await files(resolve('target/universal-apple-darwin/release/bundle/macos'))).filter(path => path.endsWith('.app.tar.gz'));
+    if (archives.length !== 1) throw new Error(`Expected one macOS update, found ${archives.length}`);
+    await copyFile(archives[0], join(output, 'NCUT-macOS.app.tar.gz'));
+    await copyFile(`${archives[0]}.sig`, join(output, 'NCUT-macOS.app.tar.gz.sig'));
+  } else await copyFile(`${matches[0]}.sig`, join(output, `${definition.name}.sig`));
+}
 console.log(`Prepared ${definition.name}`);

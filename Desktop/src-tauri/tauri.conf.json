@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "NCUT Auto Login",
-  "version": "4.0.0",
+  "version": "4.1.0",
   "identifier": "tw.edu.ncut.autologin",
   "build": {
     "beforeDevCommand": "npm run dev",
@@ -19,5 +19,12 @@
     "icon": ["icons/32x32.png", "icons/128x128.png", "icons/128x128@2x.png", "icons/icon.icns", "icons/icon.ico"],
     "shortDescription": "勤益校園網路自動登入",
     "category": "Utility"
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDQxMTQ4OEQ1MDI5QjQ4ODEKUldTQlNKc0MxWWdVUVZ6RG9vMmE1TmpmS2kxRUhCcmV6bVVURmF3V2ZDU2lsWHRZTGNHYkx5d2EK",
+      "endpoints": ["https://github.com/apple050620312/NCUTInternetAutoLogin/releases/latest/download/latest.json"],
+      "windows": { "installMode": "passive" }
+    }
   }
 }

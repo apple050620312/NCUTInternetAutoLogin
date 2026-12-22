@@ -486,7 +486,7 @@ fn client_builder() -> reqwest::ClientBuilder {
         .pool_max_idle_per_host(0)
         .timeout(Duration::from_secs(12))
         .connect_timeout(Duration::from_secs(4))
-        .user_agent("NCUT-Auto-Login/4.0")
+        .user_agent(concat!("NCUT-Auto-Login/", env!("CARGO_PKG_VERSION")))
 }
 
 pub fn parse_portal_address(address: &str) -> Result<Option<Url>> {

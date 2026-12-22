@@ -20,3 +20,4 @@ serde.workspace = true
 serde_json.workspace = true
 tokio.workspace = true
 keyring = { version = "3", features = ["apple-native", "windows-native", "sync-secret-service"] }
+tauri-plugin-updater = "2"

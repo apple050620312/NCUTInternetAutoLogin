@@ -29,9 +29,12 @@ jobs:
             targets: x86_64-unknown-linux-gnu
           - os: macos-latest
             platform: macos
-            args: --target universal-apple-darwin --bundles dmg
+            args: --target universal-apple-darwin --bundles app,dmg
             targets: aarch64-apple-darwin,x86_64-apple-darwin
     runs-on: ${{ matrix.os }}
+    env:
+      # Pull requests cannot read the signing key.
+      UPDATER: ${{ github.event_name != 'pull_request' }}
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
@@ -59,7 +62,10 @@ jobs:
         uses: tauri-apps/tauri-action@v1
         with:
           projectPath: Desktop
-          args: ${{ matrix.args }}
+          args: ${{ matrix.args }} ${{ env.UPDATER == 'true' && '--config src-tauri/tauri.updater.conf.json' || '' }}
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
       - run: node .github/scripts/collect-installer.mjs ${{ matrix.platform }}
       - uses: actions/upload-artifact@v7
         with:
@@ -86,6 +92,7 @@ jobs:
           cache-dependency-path: |
             Desktop/package-lock.json
             Android/package-lock.json
+      - run: node .github/scripts/check-version.mjs
       - run: sudo apt-get update && sudo apt-get install -y busybox shellcheck curl
       - run: sh -n OpenWrt/files/ncut-autologin.sh && sh -n OpenWrt/install.sh && shellcheck -s sh OpenWrt/files/ncut-autologin.sh OpenWrt/install.sh
       - run: node --test OpenWrt/tests/portal.test.mjs
@@ -180,13 +187,11 @@ jobs:
           path: release-assets/NCUT-Android.apk
           if-no-files-found: error
 
-  release:
-    name: Publish six installers
-    if: startsWith(github.ref, 'refs/tags/v')
+  package:
+    name: Verify release files
+    if: github.event_name != 'pull_request'
     needs: [desktop, openwrt, android, interface-protocol]
     runs-on: ubuntu-latest
-    permissions:
-      contents: write
     steps:
       - uses: actions/checkout@v7
       - uses: actions/download-artifact@v8
@@ -194,7 +199,26 @@ jobs:
           pattern: installer-*
           path: release-assets
           merge-multiple: true
+      - run: node .github/scripts/create-update-manifest.mjs
       - run: node .github/scripts/check-release.mjs
+      - uses: actions/upload-artifact@v7
+        with:
+          name: release-files
+          path: release-assets/*
+          if-no-files-found: error
+
+  release:
+    name: Publish release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: package
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: release-files
+          path: release-assets
       - uses: softprops/action-gh-release@v3
         with:
           files: release-assets/*

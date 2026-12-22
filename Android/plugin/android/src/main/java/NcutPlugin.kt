@@ -4,6 +4,7 @@ import android.Manifest
 import android.app.Activity
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
@@ -14,7 +15,12 @@ import app.tauri.annotation.TauriPlugin
 import app.tauri.plugin.Invoke
 import app.tauri.plugin.JSObject
 import app.tauri.plugin.Plugin
+import org.json.JSONObject
+import java.net.HttpURLConnection
+import java.net.URL
 import java.util.concurrent.Executors
+
+private const val RELEASES = "https://github.com/apple050620312/NCUTInternetAutoLogin/releases/latest"
 
 @InvokeArg
 class SaveArgs {
@@ -74,6 +80,26 @@ class NcutPlugin(private val activity: Activity) : Plugin(activity) {
                 resolve(invoke)
             } catch (_: Exception) { invoke.reject("無法確認連線，請稍後重試") }
         }
+    }
+    // Runs apart from the login executor, so a slow release server cannot delay it.
+    @Command fun latestVersion(invoke: Invoke) {
+        Thread {
+            try {
+                val connection = URL("$RELEASES/download/latest.json").openConnection() as HttpURLConnection
+                try {
+                    connection.connectTimeout = 10_000
+                    connection.readTimeout = 10_000
+                    val manifest = JSONObject(connection.inputStream.bufferedReader().use { it.readText() })
+                    invoke.resolve(JSObject().put("version", manifest.getString("version")))
+                } finally { connection.disconnect() }
+            } catch (_: Exception) { invoke.reject("無法檢查更新，請稍後重試") }
+        }.start()
+    }
+    @Command fun openRelease(invoke: Invoke) {
+        try {
+            activity.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(RELEASES)))
+            resolve(invoke)
+        } catch (_: Exception) { invoke.reject("無法開啟下載頁面") }
     }
     @Command fun forget(invoke: Invoke) {
         store.enabled = false

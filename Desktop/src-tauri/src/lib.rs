@@ -16,6 +16,7 @@ use tauri::{
     AppHandle, Emitter, Manager, State,
 };
 use tauri_plugin_autostart::ManagerExt;
+use tauri_plugin_updater::{Update, UpdaterExt};
 
 #[cfg(windows)]
 const WINDOWS_DISCOVERY_URL: &str = "http://www.msftconnecttest.com/connecttest.txt";
@@ -357,6 +358,42 @@ fn clear_history(app: AppHandle) -> Snapshot {
     result
 }
 
+async fn find_update(app: &AppHandle) -> tauri_plugin_updater::Result<Option<Update>> {
+    app.updater_builder()
+        .timeout(Duration::from_secs(15))
+        .build()?
+        .check()
+        .await
+}
+
+#[tauri::command]
+async fn check_update(app: AppHandle) -> Result<Option<String>, String> {
+    find_update(&app)
+        .await
+        .map(|update| update.map(|update| update.version))
+        .map_err(|_| "無法檢查更新，請稍後重試".into())
+}
+
+#[tauri::command]
+async fn install_update(app: AppHandle) -> Result<(), String> {
+    let update = find_update(&app)
+        .await
+        .map_err(|_| "無法檢查更新，請稍後重試".to_string())?
+        .ok_or("目前已是最新版本")?;
+    // Monitoring continues during the download, which also verifies the signature.
+    let installer = update
+        .download(|_, _| {}, || {})
+        .await
+        .map_err(|_| "無法下載更新，請稍後重試".to_string())?;
+    let state = app.state::<AppState>();
+    let _operation = state.operation.lock().await;
+    update
+        .install(installer)
+        .map_err(|_| "無法安裝更新，請至下載頁面手動更新".to_string())?;
+    // The Windows installer has already closed the app and will reopen it.
+    app.restart()
+}
+
 fn show(app: &AppHandle) {
     if let Some(window) = app.get_webview_window("main") {
         let _ = window.show();
@@ -375,13 +412,16 @@ pub fn run() {
             tauri_plugin_autostart::MacosLauncher::LaunchAgent,
             Some(vec!["--background"]),
         ))
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .invoke_handler(tauri::generate_handler![
             get_snapshot,
             save_settings,
             set_monitoring,
             check_now,
             connect_now,
-            clear_history
+            clear_history,
+            check_update,
+            install_update
         ])
         .setup(|app| {
             let dir = app.path().app_config_dir()?;

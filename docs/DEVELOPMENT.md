@@ -86,8 +86,8 @@ are NSIS `.exe`, universal macOS `.dmg`, Linux `.AppImage`. OpenWrt 25.12 is an
 `.ipk` for OpenWrt 24.10 and earlier. Android is a signed universal `.apk`.
 
 `v*` tags publish a release only when all build/verification jobs pass.
-The release gate requires exactly six named installer files, with no archive
-or CLI assets. CLI binaries and test screenshots stay in workflow artifacts.
+The release gate requires exactly six named installer files plus the two update
+files, `NCUT-macOS.app.tar.gz` and `latest.json`, with no CLI assets. CLI binaries and test screenshots stay in workflow artifacts.
 
 Android signing uses `ANDROID_KEYSTORE_BASE64` and
 `ANDROID_KEYSTORE_PASSWORD` repository secrets. Never rotate the key casually:
@@ -95,6 +95,19 @@ existing APK installations require the same signing identity for upgrades.
 The authorized setup helper creates local recovery material under ignored
 `.tools/android-signing/`. Windows/macOS public signing certificates are not
 configured; packages use the platform's normal unsigned-app prompts.
+
+Desktop updates use `tauri-plugin-updater` and `latest.json` from the latest
+release. CI signs the update files with `TAURI_SIGNING_PRIVATE_KEY` and
+`TAURI_SIGNING_PRIVATE_KEY_PASSWORD`, then checks them against the public key in
+`Desktop/src-tauri/tauri.conf.json`. Pull request builds are not signed.
+`.github/scripts/setup-updater-signing.mjs` created the key; its recovery copy is
+under ignored `.tools/updater-signing/`. Installed apps accept only this key, so
+losing it ends in-app updates for them. Android only reads the version from
+`latest.json` and opens the release page.
+
+To release, set the same version in every file listed by
+`.github/scripts/check-version.mjs`, then push the matching `v*` tag. The updater
+compares versions, so CI rejects a tag that does not match.
 
 ## Protocol and migration
 
