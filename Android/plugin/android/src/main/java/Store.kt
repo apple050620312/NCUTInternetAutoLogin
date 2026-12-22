@@ -24,6 +24,8 @@ class Store(context: Context) {
         private val lock = Any()
         // Both the activity and foreground service use the same preferences.
         private var revision = 0L
+        // The last stored value known to decrypt, so status polling skips the Keystore.
+        private var readablePassword: String? = null
     }
     private val prefs = context.getSharedPreferences("ncut", Context.MODE_PRIVATE)
     internal val settingsRevision: Long get() = synchronized(lock) { revision }
@@ -54,6 +56,15 @@ class Store(context: Context) {
         cipher.init(Cipher.DECRYPT_MODE, key(), GCMParameterSpec(128, Base64.decode(parts[0], Base64.NO_WRAP)))
         String(cipher.doFinal(Base64.decode(parts[1], Base64.NO_WRAP)), Charsets.UTF_8)
     }.getOrNull()
+
+    private fun hasPassword(): Boolean {
+        val stored = prefs.getString("password", null) ?: return false
+        if (stored != readablePassword) {
+            if (password() == null) return false
+            readablePassword = stored
+        }
+        return true
+    }
 
     fun save(username: String, password: String?, interval: Long, portalUrl: String?) {
         require(username.isNotBlank() && username.length <= 256) { "請輸入校園帳號" }
@@ -111,7 +122,7 @@ class Store(context: Context) {
     fun snapshot(): JSONObject = synchronized(lock) {
         JSONObject().put("username", username).put("interval", interval)
             .put("portalUrl", portalUrl).put("discoveredPortalUrl", discoveredPortalUrl)
-            .put("enabled", enabled).put("status", status).put("hasPassword", password() != null)
+            .put("enabled", enabled).put("status", status).put("hasPassword", hasPassword())
             .put("history", runCatching { JSONArray(prefs.getString("history", "[]")) }.getOrDefault(JSONArray()))
     }
 

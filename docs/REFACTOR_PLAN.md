@@ -58,7 +58,9 @@ workflow artifacts. User documentation prioritizes installation and experience.
 - [x] Windows native app, IPC and NSIS installer passed locally.
 - [x] Desktop responsive UI workflows/screenshots passed locally.
 - [x] OpenWrt shell protocol fixtures passed locally.
-- [ ] OpenWrt SDK package build.
-- [ ] Linux and macOS native installers.
-- [ ] Android native build, signed APK and runtime checks.
-- [ ] Cross-platform CI, documentation and verification.
+- [x] OpenWrt SDK package build.
+- [x] Linux and macOS native installers.
+- [x] Android native build and signed APK in CI.
+- [ ] Android runtime checks on a device.
+- [x] Cross-platform CI and documentation.
+- [ ] Verification on the live campus network.

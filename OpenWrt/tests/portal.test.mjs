@@ -523,3 +523,15 @@ test('OpenWrt reports an unconfirmed online renewal and leaves a disabled renewa
   assert.equal(disabled.output, 'online');
   assert.deepEqual(disabled.attempts, []);
 });
+
+test('OpenWrt keeps its check interval while offline and spaces out rejected logins', async () => {
+  const offline = await fixture('unrelated', 'run', { interval: '17', stop: '50' });
+  assert.equal(offline.output, 'unstable');
+  assert.deepEqual(offline.sleepDelays, [17, 17, 17]);
+  assert.deepEqual(offline.attempts, []);
+  // Each rejected login also waits one second twice to verify connectivity.
+  const rejected = await fixture('reject', 'run', { stop: '90' });
+  assert.equal(rejected.output, 'login_failed');
+  assert.deepEqual(rejected.sleepDelays, [1, 1, 30, 1, 1, 60]);
+  assert.deepEqual(rejected.clockAtLogin, [0, 32, 94]);
+});

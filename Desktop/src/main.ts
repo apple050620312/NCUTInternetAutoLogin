@@ -56,7 +56,8 @@ app.innerHTML = `
 function el<T extends HTMLElement = HTMLElement>(id: string) { return document.getElementById(id) as T; }
 function icons() { createIcons({ icons: { Wifi, RefreshCw, Play, Pause, Eye, EyeOff, Save, Trash2, Network, ShieldCheck, CircleCheck, CircleAlert } }); }
 function render(updateForm = false) {
-  el('status-heading').textContent = labels[state.status];
+  // Leave an unchanged live region alone, so screen readers do not repeat it.
+  if (el('status-heading').textContent !== labels[state.status]) el('status-heading').textContent = labels[state.status];
   el('status-icon').className = `status-icon ${state.status}`;
   el('status-detail').textContent = state.status === 'online' ? '已通過網際網路連線檢查' : state.status === 'stopped' ? '可隨時檢查或連線' : state.status === 'unstable' ? '請確認 Wi-Fi 或網路線連接' : state.status === 'login_failed' ? '請確認校園帳號、密碼與網路' : state.status === 'missing_credentials' ? '儲存設定後即可連線' : '正在確認校園網路';
   el('monitor-label').textContent = state.settings.auto_connect ? `每 ${state.settings.interval_seconds} 秒自動檢查` : '自動檢查已關閉';
@@ -117,6 +118,10 @@ el('pause').addEventListener('click', () => command('set_monitoring', { enabled:
 el('clear').addEventListener('click', () => command('clear_history'));
 icons(); render(true);
 if (isTauri()) {
-  await listen<Snapshot>('network-status', event => { state = event.payload; render(); });
+  await listen<Snapshot>('network-status', event => {
+    const changed = JSON.stringify(event.payload) !== JSON.stringify(state);
+    state = event.payload;
+    if (changed) render();
+  });
   await command('get_snapshot', undefined, true);
 } else { el('notice').hidden = false; el('notice').textContent = '無法連接，請稍後重試'; }

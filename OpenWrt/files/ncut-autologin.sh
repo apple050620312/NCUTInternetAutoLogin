@@ -392,6 +392,9 @@ while :; do
             if [ "$remaining" -lt 1 ]; then remaining=1; fi
             if [ "$remaining" -lt "$delay" ]; then delay=$remaining; fi
         fi
+    elif [ "$STATUS" = unstable ]; then
+        # No login was sent. Keep checking so a restored link is noticed promptly.
+        delay=$INTERVAL
     else
         delay=$((delay * 2))
         if [ "$delay" -lt "$INTERVAL" ]; then delay=$INTERVAL; fi

@@ -51,7 +51,7 @@ OpenWrt package: copy `OpenWrt/` into an SDK's
 `make package/ncut-autologin/compile V=s`. LuCI files are included but do not
 force a GUI dependency on headless routers. curl/ca-bundle are dependencies.
 The UCI config is installed mode 600; private temporary files keep credentials
-out of process arguments. Shell logs status changes and backs off failures.
+out of process arguments. Shell logs status changes and backs off failed logins.
 
 Headless build: `cargo build -p ncut-cli --release`. Install the binary as
 `/usr/local/bin/ncut`, `CLI/ncut.service` in `/etc/systemd/system/`, and a
@@ -60,6 +60,7 @@ root-owned mode-600 `/etc/ncut-autologin.env` with `NCUT_USERNAME` and
 `systemctl enable --now ncut`. The unit uses an isolated dynamic user.
 
 ```sh
+cargo fmt --all --check
 cargo test -p ncut-core -p ncut-cli -p ncut-desktop --locked
 cargo clippy -p ncut-core -p ncut-cli -p ncut-desktop --all-targets --locked -- -D warnings
 node --test OpenWrt/tests/portal.test.mjs
@@ -112,6 +113,11 @@ The login flow validates the NCUT title, submits the form fields and cookies
 to the same origin, and follows a same-origin `/keepalive?<session>` destination
 supplied by the portal. Desktop and OpenWrt can renew through a configured gateway
 while auto-connect is on.
+Automatic monitoring doubles the wait after each rejected login, up to 300 seconds.
+Desktop, Android and CLI share `LoginBackoff` in `Core/`: checks keep their normal
+interval, and only the credential submission waits. Changed settings and manual
+logins are sent at once. OpenWrt waits between whole checks, but keeps its interval
+while no login form is available.
 Gateway hostnames/public IPs are supported. HTTPS validation stays enabled.
 HTTP is the existing campus protocol and does not encrypt credentials; title
 checks alone cannot authenticate a server. Use trusted campus networks.

@@ -5,7 +5,7 @@ use axum::{
     routing::{get, post},
     Router,
 };
-use ncut_core::{Engine, Status};
+use ncut_core::{Engine, LoginBackoff, Status};
 use std::{
     collections::HashMap,
     sync::{
@@ -562,5 +562,45 @@ async fn empty_credentials_do_not_submit() {
         Status::MissingCredentials
     );
     assert!(!state.submitted.load(Ordering::SeqCst));
+    server.abort();
+}
+
+#[tokio::test]
+async fn monitoring_paces_rejected_logins_and_still_notices_recovery() {
+    let (engine, state, server) = fixture("false_success").await;
+    let credentials = || Some(("s+中文&= 123".into(), "secret&=+\"'\\ 密碼".into()));
+    let mut backoff = LoginBackoff::default();
+    assert_eq!(
+        engine.monitor(&mut backoff, credentials).await.status,
+        Status::LoginFailed
+    );
+    assert!(state.submitted.swap(false, Ordering::SeqCst));
+
+    // The next check reports the same failure without submitting the password again.
+    let result = engine
+        .monitor(&mut backoff, || panic!("login is waiting"))
+        .await;
+    assert_eq!(result.status, Status::LoginFailed);
+    assert!(!state.submitted.load(Ordering::SeqCst));
+
+    // New settings are tried at once.
+    backoff.sync(1);
+    assert_eq!(
+        engine.monitor(&mut backoff, credentials).await.status,
+        Status::LoginFailed
+    );
+    assert!(state.submitted.load(Ordering::SeqCst));
+
+    state.online.store(true, Ordering::SeqCst);
+    let result = engine
+        .monitor(&mut backoff, || panic!("already online"))
+        .await;
+    assert_eq!(result.status, Status::Online);
+
+    // A successful connection clears the wait for the next disconnect.
+    state.online.store(false, Ordering::SeqCst);
+    state.submitted.store(false, Ordering::SeqCst);
+    engine.monitor(&mut backoff, credentials).await;
+    assert!(state.submitted.load(Ordering::SeqCst));
     server.abort();
 }

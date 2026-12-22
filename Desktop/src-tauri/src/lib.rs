@@ -1,4 +1,4 @@
-use ncut_core::{parse_portal_address, Engine, Settings, Status};
+use ncut_core::{parse_portal_address, Engine, LoginBackoff, Settings, Status};
 use serde::Serialize;
 use std::{
     collections::VecDeque,
@@ -42,7 +42,8 @@ struct Data {
 }
 struct AppState {
     data: Mutex<Data>,
-    operation: tokio::sync::Mutex<()>,
+    /// Serializes network operations and paces logins from the monitor.
+    operation: tokio::sync::Mutex<LoginBackoff>,
     generation: AtomicU64,
     wake: tokio::sync::Notify,
     path: PathBuf,
@@ -242,42 +243,10 @@ fn renewal_due(data: &mut Data, now: Instant) -> bool {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn renewal_waits_for_its_deadline_and_an_online_status() {
-        let start = Instant::now();
-        let minutes = |minutes: u64| Duration::from_secs(minutes * 60);
-        let mut data = Data {
-            settings: Settings {
-                auto_connect: true,
-                portal_url: "http://127.0.0.1:1000/".into(),
-                renewal_minutes: 5,
-                ..Settings::default()
-            },
-            status: Status::Online,
-            history: VecDeque::new(),
-            has_password: true,
-            next_renewal: None,
-        };
-        assert!(!renewal_due(&mut data, start));
-        assert!(!renewal_due(&mut data, start + minutes(4)));
-        assert!(renewal_due(&mut data, start + minutes(5)));
-        assert!(!renewal_due(&mut data, start + minutes(5)));
-        data.status = Status::Unstable;
-        assert!(!renewal_due(&mut data, start + minutes(10)));
-        data.status = Status::Online;
-        data.settings.renewal_minutes = 0;
-        assert!(!renewal_due(&mut data, start + minutes(15)));
-    }
-}
-
 async fn perform(app: &AppHandle, action: NetworkAction) -> Snapshot {
     let state = app.state::<AppState>();
-    let _operation = state.operation.lock().await;
-    let (generation, settings, renew) = {
+    let mut backoff = state.operation.lock().await;
+    let (generation, settings, renew, show_progress) = {
         let mut data = state.data.lock().unwrap();
         let monitor = matches!(action, NetworkAction::Monitor);
         if monitor && !data.settings.auto_connect {
@@ -285,7 +254,14 @@ async fn perform(app: &AppHandle, action: NetworkAction) -> Snapshot {
             return snapshot(&state);
         }
         let renew = monitor && renewal_due(&mut data, Instant::now());
-        (state.generation.load(Ordering::SeqCst), data.settings.clone(), renew)
+        // Keep the last result on screen while the monitor checks in the background.
+        let show_progress = !monitor || data.status == Status::Stopped;
+        (
+            state.generation.load(Ordering::SeqCst),
+            data.settings.clone(),
+            renew,
+            show_progress,
+        )
     };
     let engine = Engine::with_portal(&settings.portal_url, &settings.discovered_portal_url);
     #[cfg(windows)]
@@ -297,7 +273,10 @@ async fn perform(app: &AppHandle, action: NetworkAction) -> Snapshot {
             return snapshot(&state);
         }
     };
-    publish(app, Status::Checking, status_message(Status::Checking));
+    backoff.sync(generation);
+    if show_progress {
+        publish(app, Status::Checking, status_message(Status::Checking));
+    }
     let mut attempted_login = false;
     let credentials = || {
         let password = credential(&settings.username).ok()?.get_password().ok()?;
@@ -305,7 +284,11 @@ async fn perform(app: &AppHandle, action: NetworkAction) -> Snapshot {
             return None;
         }
         attempted_login = true;
-        publish(app, Status::Authenticating, status_message(Status::Authenticating));
+        publish(
+            app,
+            Status::Authenticating,
+            status_message(Status::Authenticating),
+        );
         Some((settings.username.clone(), password))
     };
     let (result, renewed) = match action {
@@ -314,9 +297,8 @@ async fn perform(app: &AppHandle, action: NetworkAction) -> Snapshot {
             let renewed = engine.renew(credentials).await;
             (engine.check().await, Some(renewed))
         }
-        NetworkAction::Connect | NetworkAction::Monitor => {
-            (engine.reconnect(credentials).await, None)
-        }
+        NetworkAction::Monitor => (engine.monitor(&mut backoff, credentials).await, None),
+        NetworkAction::Connect => (engine.reconnect(credentials).await, None),
     };
     let status = result.status;
     let cache_error = {
@@ -385,34 +367,83 @@ fn show(app: &AppHandle) {
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, args, _| {
-            if !args.iter().any(|arg| arg == "--background") { show(app); }
+            if !args.iter().any(|arg| arg == "--background") {
+                show(app);
+            }
         }))
-        .plugin(tauri_plugin_autostart::init(tauri_plugin_autostart::MacosLauncher::LaunchAgent, Some(vec!["--background"])))
-        .invoke_handler(tauri::generate_handler![get_snapshot, save_settings, set_monitoring, check_now, connect_now, clear_history])
+        .plugin(tauri_plugin_autostart::init(
+            tauri_plugin_autostart::MacosLauncher::LaunchAgent,
+            Some(vec!["--background"]),
+        ))
+        .invoke_handler(tauri::generate_handler![
+            get_snapshot,
+            save_settings,
+            set_monitoring,
+            check_now,
+            connect_now,
+            clear_history
+        ])
         .setup(|app| {
             let dir = app.path().app_config_dir()?;
             fs::create_dir_all(&dir)?;
             let path = dir.join("settings.json");
-            let mut settings: Settings = fs::read(&path).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default();
-            if settings.validate().is_err() { settings = Settings::default(); }
+            let mut settings: Settings = fs::read(&path)
+                .ok()
+                .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+                .unwrap_or_default();
+            if settings.validate().is_err() {
+                settings = Settings::default();
+            }
             settings.start_at_login = app.autolaunch().is_enabled().unwrap_or(false);
-            let has_password = !settings.username.is_empty() && credential(&settings.username).and_then(|e| e.get_password().map_err(|_| String::new())).map(|s| !s.is_empty()).unwrap_or(false);
-            app.manage(AppState { data: Mutex::new(Data { settings, status: Status::Stopped, history: VecDeque::new(), has_password, next_renewal: None }), operation: tokio::sync::Mutex::new(()), generation: AtomicU64::new(0), wake: tokio::sync::Notify::new(), path });
+            let has_password = !settings.username.is_empty()
+                && credential(&settings.username)
+                    .and_then(|e| e.get_password().map_err(|_| String::new()))
+                    .map(|s| !s.is_empty())
+                    .unwrap_or(false);
+            app.manage(AppState {
+                data: Mutex::new(Data {
+                    settings,
+                    status: Status::Stopped,
+                    history: VecDeque::new(),
+                    has_password,
+                    next_renewal: None,
+                }),
+                operation: tokio::sync::Mutex::default(),
+                generation: AtomicU64::new(0),
+                wake: tokio::sync::Notify::new(),
+                path,
+            });
             let open = MenuItem::with_id(app, "open", "開啟 NCUT 校園網路", true, None::<&str>)?;
             let pause = MenuItem::with_id(app, "pause", "暫停自動連線", true, None::<&str>)?;
             let quit = MenuItem::with_id(app, "quit", "結束", true, None::<&str>)?;
             let menu = Menu::with_items(app, &[&open, &pause, &quit])?;
-            let mut tray = TrayIconBuilder::new().menu(&menu).tooltip("NCUT 校園網路")
+            let mut tray = TrayIconBuilder::new()
+                .menu(&menu)
+                .tooltip("NCUT 校園網路")
                 .on_menu_event(|app, event| match event.id.as_ref() {
                     "open" => show(app),
-                    "pause" => { let app = app.clone(); tauri::async_runtime::spawn(async move { let _ = set_monitoring(app, false).await; }); },
+                    "pause" => {
+                        let app = app.clone();
+                        tauri::async_runtime::spawn(async move {
+                            let _ = set_monitoring(app, false).await;
+                        });
+                    }
                     "quit" => app.exit(0),
                     _ => {}
-                }).on_tray_icon_event(|tray, event| if matches!(event, TrayIconEvent::DoubleClick { .. }) { show(tray.app_handle()); });
-            if let Some(icon) = app.default_window_icon() { tray = tray.icon(icon.clone()); }
+                })
+                .on_tray_icon_event(|tray, event| {
+                    if matches!(event, TrayIconEvent::DoubleClick { .. }) {
+                        show(tray.app_handle());
+                    }
+                });
+            if let Some(icon) = app.default_window_icon() {
+                tray = tray.icon(icon.clone());
+            }
             tray.build(app)?;
             if std::env::args().any(|arg| arg == "--background") {
-                if let Some(window) = app.get_webview_window("main") { let _ = window.hide(); }
+                if let Some(window) = app.get_webview_window("main") {
+                    let _ = window.hide();
+                }
             }
             let handle = app.handle().clone();
             tauri::async_runtime::spawn(async move {
@@ -435,7 +466,43 @@ pub fn run() {
             Ok(())
         })
         .on_window_event(|window, event| {
-            if let tauri::WindowEvent::CloseRequested { api, .. } = event { api.prevent_close(); let _ = window.hide(); }
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                api.prevent_close();
+                let _ = window.hide();
+            }
         })
-        .run(tauri::generate_context!()).expect("Unable to run NCUT desktop app");
+        .run(tauri::generate_context!())
+        .expect("Unable to run NCUT desktop app");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn renewal_waits_for_its_deadline_and_an_online_status() {
+        let start = Instant::now();
+        let minutes = |minutes: u64| Duration::from_secs(minutes * 60);
+        let mut data = Data {
+            settings: Settings {
+                auto_connect: true,
+                portal_url: "http://127.0.0.1:1000/".into(),
+                renewal_minutes: 5,
+                ..Settings::default()
+            },
+            status: Status::Online,
+            history: VecDeque::new(),
+            has_password: true,
+            next_renewal: None,
+        };
+        assert!(!renewal_due(&mut data, start));
+        assert!(!renewal_due(&mut data, start + minutes(4)));
+        assert!(renewal_due(&mut data, start + minutes(5)));
+        assert!(!renewal_due(&mut data, start + minutes(5)));
+        data.status = Status::Unstable;
+        assert!(!renewal_due(&mut data, start + minutes(10)));
+        data.status = Status::Online;
+        data.settings.renewal_minutes = 0;
+        assert!(!renewal_due(&mut data, start + minutes(15)));
+    }
 }

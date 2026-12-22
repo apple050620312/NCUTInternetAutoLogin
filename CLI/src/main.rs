@@ -1,6 +1,6 @@
 use anyhow::Result;
 use clap::{Parser, Subcommand};
-use ncut_core::{CheckResult, Engine, Status};
+use ncut_core::{CheckResult, Engine, LoginBackoff, Status};
 use std::{
     fs,
     io::{self, Write},
@@ -103,9 +103,12 @@ async fn run() -> Result<bool> {
             let mut engine = Engine::with_portal(&args.portal_url, &learned)?;
             let monitor = async {
                 let mut previous = None;
+                let mut backoff = LoginBackoff::default();
                 loop {
                     let result = engine
-                        .reconnect(|| Some((credentials.username.clone(), password.clone())))
+                        .monitor(&mut backoff, || {
+                            Some((credentials.username.clone(), password.clone()))
+                        })
                         .await;
                     let updated = result.discovered_portal_url.is_some();
                     let status = apply_discovery(cache_path, &mut learned, result);

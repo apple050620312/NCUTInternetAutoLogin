@@ -28,8 +28,10 @@ document.querySelector('#app')!.innerHTML = `
 <dialog id="confirm"><h2>移除已儲存的帳號？</h2><p>自動連線將會暫停。</p><div><button id="cancel">取消</button><button id="confirm-forget">移除帳號</button></div></dialog>`;
 function el<T extends HTMLElement = HTMLElement>(id: string) { return document.getElementById(id) as T; }
 function icons() { createIcons({ icons: { Wifi, Network, Play, Pause, RefreshCw, Eye, EyeOff, Save, Trash2 } }); }
+// Leave an unchanged live region alone, so screen readers do not repeat it.
+function setText(id: string, text: string) { const node = el(id); if (node.textContent !== text) node.textContent = text; }
 function render(form = false) {
-  el('status').textContent = labels[state.status] || '等待網路連線';
+  setText('status', labels[state.status] || '等待網路連線');
   el('status-icon').className = state.status;
   el('detail').textContent = state.status === 'online' ? '已連上網際網路' : state.status === 'login_failed' ? '請確認帳號、密碼與校園網路' : state.status === 'unstable' ? '請確認 Wi-Fi 或行動網路' : state.username || '尚未設定校園帳號';
   el('monitor-label').textContent = state.enabled ? `每 ${state.interval} 秒檢查` : '已暫停';
@@ -56,7 +58,11 @@ async function action(name: string, payload: Record<string, unknown> = {}, form 
   if (!silent) { busy = true; render(); el('notice').hidden = true; }
   try {
     const snapshot = await invoke<Snapshot>('plugin:ncut-mobile|execute', { action: name, payload });
-    if (version === requestVersion && (!silent || !busy)) { state = snapshot; render(form); }
+    if (version === requestVersion && (!silent || !busy)) {
+      const changed = JSON.stringify(snapshot) !== JSON.stringify(state);
+      state = snapshot;
+      if (changed || form || !silent) render(form);
+    }
   }
   catch (error) { if (!silent) { el('notice').hidden = false; el('notice').textContent = typeof error === 'string' ? error : '操作未完成，請稍後重試'; } }
   finally { if (!silent) { busy = false; render(); } }

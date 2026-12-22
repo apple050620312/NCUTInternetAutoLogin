@@ -4,9 +4,12 @@ use scraper::{Html, Selector};
 use serde::{Deserialize, Serialize};
 use std::{
     sync::{Arc, LazyLock},
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 use url::Url;
+
+mod backoff;
+pub use backoff::LoginBackoff;
 
 const CONNECTIVITY_URL: &str = "https://1.1.1.1/dns-query?name=example.com&type=A";
 const DISCOVERY_URL: &str = "http://www.gstatic.com/generate_204";
@@ -347,6 +350,27 @@ impl Engine {
         credentials: impl FnOnce() -> Option<(String, String)>,
     ) -> CheckResult {
         self.run_check(credentials, true).await
+    }
+
+    /// Reconnect from a recurring check. While a rejected login waits for its next
+    /// attempt, only look for recovery and keep reporting the failure.
+    pub async fn monitor(
+        &self,
+        backoff: &mut LoginBackoff,
+        credentials: impl FnOnce() -> Option<(String, String)>,
+    ) -> CheckResult {
+        let waiting = backoff.is_waiting(Instant::now());
+        let mut result = if waiting {
+            self.check().await
+        } else {
+            self.reconnect(credentials).await
+        };
+        if waiting && result.status == Status::NeedsLogin {
+            result.status = Status::LoginFailed;
+        } else {
+            backoff.record(result.status, Instant::now());
+        }
+        result
     }
 
     async fn run_check(

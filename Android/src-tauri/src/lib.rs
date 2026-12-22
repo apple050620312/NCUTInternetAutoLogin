@@ -10,12 +10,12 @@ pub fn run() {
 mod bridge {
     use jni::{
         objects::{JObject, JString},
-        sys::jstring,
+        sys::{jboolean, jlong, jstring},
         JNIEnv,
     };
-    use ncut_core::{parse_portal_address, Engine};
+    use ncut_core::{parse_portal_address, Engine, LoginBackoff};
     use serde_json::json;
-    use std::sync::OnceLock;
+    use std::sync::{Mutex, OnceLock, PoisonError};
 
     #[no_mangle]
     pub extern "system" fn Java_tw_edu_ncut_autologin_mobile_NativeBridge_tick(
@@ -25,12 +25,20 @@ mod bridge {
         password_supplier: JObject,
         portal_url: JString,
         discovered_portal_url: JString,
+        revision: jlong,
+        monitoring: jboolean,
     ) -> jstring {
         const UNSTABLE: &str = r#"{"status":"unstable"}"#;
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let username: String = env.get_string(&username)?.into();
             let portal_url: String = env.get_string(&portal_url)?.into();
             let discovered_portal_url: String = env.get_string(&discovered_portal_url)?.into();
+            static BACKOFF: OnceLock<Mutex<LoginBackoff>> = OnceLock::new();
+            let mut backoff = BACKOFF
+                .get_or_init(Mutex::default)
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            backoff.sync(revision as u64);
             static RUNTIME: OnceLock<tokio::runtime::Runtime> = OnceLock::new();
             let runtime =
                 RUNTIME.get_or_init(|| tokio::runtime::Runtime::new().expect("Network runtime"));
@@ -41,15 +49,18 @@ mod bridge {
                 let result = if password_supplier.is_null() {
                     engine.check().await
                 } else {
-                    engine
-                        .reconnect(|| {
-                            if username.trim().is_empty() {
-                                return None;
-                            }
-                            let password = read_password(&mut env, &password_supplier)?;
-                            Some((username, password))
-                        })
-                        .await
+                    let credentials = || {
+                        if username.trim().is_empty() {
+                            return None;
+                        }
+                        let password = read_password(&mut env, &password_supplier)?;
+                        Some((username, password))
+                    };
+                    if monitoring != 0 {
+                        engine.monitor(&mut backoff, credentials).await
+                    } else {
+                        engine.reconnect(credentials).await
+                    }
                 };
                 json!({
                     "status": result.status,
