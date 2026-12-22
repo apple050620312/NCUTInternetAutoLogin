@@ -42,11 +42,12 @@ jobs:
           node-version: 22
           cache: npm
           cache-dependency-path: Desktop/package-lock.json
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
+          toolchain: stable
           targets: ${{ matrix.targets }}
           components: clippy,rustfmt
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: Linux prerequisites
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf libdbus-1-dev libssl-dev
@@ -59,7 +60,7 @@ jobs:
       - run: cargo test -p ncut-core -p ncut-cli -p ncut-desktop --locked
       - run: cargo clippy -p ncut-core -p ncut-cli -p ncut-desktop --all-targets --locked -- -D warnings
       - name: Build installer
-        uses: tauri-apps/tauri-action@v1
+        uses: tauri-apps/tauri-action@2bdb93444bec41549fade7826d20ae1631b599eb # v1.0.1
         with:
           projectPath: Desktop
           args: ${{ matrix.args }} ${{ env.UPDATER == 'true' && '--config src-tauri/tauri.updater.conf.json' || '' }}
@@ -157,12 +158,14 @@ jobs:
         with:
           distribution: temurin
           java-version: 17
-      - uses: android-actions/setup-android@v4
+      - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4.0.4
         with:
           packages: platform-tools
           log-accepted-android-sdk-licenses: false
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: Android SDK and NDK
         run: |
           sdkmanager "platforms;android-36" "build-tools;36.0.0" "ndk;28.0.13004108"
@@ -219,7 +222,7 @@ jobs:
         with:
           name: release-files
           path: release-assets
-      - uses: softprops/action-gh-release@v3
+      - uses: softprops/action-gh-release@b8fc24e13ab96efed5a0dd7ec0e96411a26065e3 # v3.1.0
         with:
           files: release-assets/*
           fail_on_unmatched_files: true
